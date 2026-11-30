@@ -74,7 +74,7 @@ language_text() {
         en:xhttp) printf 'XHTTP + SSL TUNNEL' ;;
         en:integrated) printf 'INTEGRATED PROTOCOL' ;;
         en:update) printf 'UPDATE FROM GITHUB' ;;
-        en:status) printf 'MULTIPROTOCOL + STATUS + HCR' ;;
+        en:status) printf 'MULTIPROTOCOL + STATUS + HCR + BHTTP' ;;
         en:uninstall) printf 'UNINSTALL AZPRO' ;;
         en:language) printf 'LANGUAGE / IDIOMA' ;;
         en:exit) printf 'EXIT' ;;
@@ -129,7 +129,7 @@ language_text() {
         es:xhttp) printf 'XHTTP + TÚNEL SSL' ;;
         es:integrated) printf 'PROTOCOLO INTEGRADO' ;;
         es:update) printf 'ACTUALIZAR DESDE GITHUB' ;;
-        es:status) printf 'MULTIPROTOCOLO + ESTADO + HCR' ;;
+        es:status) printf 'MULTIPROTOCOLO + ESTADO + HCR + BHTTP' ;;
         es:uninstall) printf 'DESINSTALAR AZPRO' ;;
         es:language) printf 'IDIOMA / LANGUAGE' ;;
         es:exit) printf 'SALIR' ;;
@@ -184,7 +184,7 @@ language_text() {
         pt-BR:xhttp) printf 'XHTTP + SSL TUNNEL' ;;
         pt-BR:integrated) printf 'PROTOCOLO INTEGRADO' ;;
         pt-BR:update) printf 'ATUALIZAR PELO GITHUB' ;;
-        pt-BR:status) printf 'Multiprotocolo + Status + HCR' ;;
+        pt-BR:status) printf 'Multiprotocolo + Status + HCR + BHTTP' ;;
         pt-BR:uninstall) printf 'DESINSTALAR AZPRO' ;;
         pt-BR:language) printf 'IDIOMA / LANGUAGE' ;;
         pt-BR:exit) printf 'SAIR' ;;
@@ -1254,6 +1254,10 @@ hcr_flag_for_port() {
     printf '%s/hcr-%s.enabled' "$BYPASS_DIR" "$1"
 }
 
+bhttp_flag_for_port() {
+    printf '%s/bhttp-%s.enabled' "$BYPASS_DIR" "$1"
+}
+
 is_managed_numeric_port_service() {
     local SERVICE_FILE="$1"
     local SERVICE_NAME PORT
@@ -1449,8 +1453,107 @@ manage_hcr_support() {
     done
 }
 
+toggle_port_bhttp() {
+    local PORT="$1" SERVICE="proxy-${1}.service" FLAG MP_FLAG PREVIOUS_BHTTP=false CONFIRM=""
+    FLAG=$(bhttp_flag_for_port "$PORT")
+    MP_FLAG=$(multiprotocol_flag_for_port "$PORT")
+    systemctl is-active --quiet "$SERVICE" 2>/dev/null || {
+        echo -e "${RED}A porta ${PORT} não está mais ativa.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    }
+
+    [[ -f "$FLAG" ]] && PREVIOUS_BHTTP=true
+    if [[ "$PREVIOUS_BHTTP" != true && ! -f "$MP_FLAG" ]]; then
+        echo -e "${YELLOW}Ative primeiro o multiprotocolo [7] na porta ${PORT}; o BHTTP funciona dentro da opção 7.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    read -r -p "Ativar/desativar BHTTP na porta ${PORT}? O serviço será reiniciado e as conexões atuais cairão. (s/N): " CONFIRM
+    is_yes "$CONFIRM" || return 0
+    mkdir -p "$BYPASS_DIR" || return 1
+
+    if [[ "$PREVIOUS_BHTTP" == true ]]; then
+        rm -f -- "$FLAG" || return 1
+    else
+        touch "$FLAG" || {
+            echo -e "${RED}Não foi possível gravar a configuração BHTTP da porta ${PORT}.${NC}"
+            return 1
+        }
+    fi
+
+    if systemctl restart "$SERVICE" 2>/dev/null; then
+        if [[ "$PREVIOUS_BHTTP" == true ]]; then
+            echo -e "${YELLOW}BHTTP desativado na porta ${PORT}; HCR e multiprotocolo não foram alterados.${NC}"
+        else
+            echo -e "${GREEN}BHTTP ativado na porta ${PORT}; HCR e multiprotocolo não foram alterados.${NC}"
+        fi
+    else
+        if [[ "$PREVIOUS_BHTTP" == true ]]; then
+            touch "$FLAG"
+        else
+            rm -f -- "$FLAG"
+        fi
+        systemctl restart "$SERVICE" >/dev/null 2>&1 || true
+        echo -e "${RED}Falha ao reiniciar ${SERVICE}; configuração anterior restaurada.${NC}"
+    fi
+    read -r -p "Enter para continuar..." _
+}
+
+manage_bhttp_support() {
+    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG INDEX
+    local -a ACTIVE_PORTS=()
+    while true; do
+        ACTIVE_PORTS=()
+        for SERVICE_FILE in "${SYSTEMD_DIR}"/proxy-*.service; do
+            [[ -f "$SERVICE_FILE" ]] || continue
+            is_managed_numeric_port_service "$SERVICE_FILE" || continue
+            SERVICE_NAME=$(basename "$SERVICE_FILE")
+            systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || continue
+            PORT=${SERVICE_NAME#proxy-}
+            PORT=${PORT%.service}
+            ACTIVE_PORTS+=("$PORT")
+        done
+        if ((${#ACTIVE_PORTS[@]} > 0)); then
+            mapfile -t ACTIVE_PORTS < <(printf '%s\n' "${ACTIVE_PORTS[@]}" | sort -n)
+        fi
+
+        clear
+        show_banner
+        echo ""
+        box_top
+        box_line "${WHITE}${BOLD}SUPORTE BHTTP POR PORTA${NC}"
+        box_mid
+        box_line "Ative o multiprotocolo [7] na mesma porta antes de habilitar o BHTTP."
+        if ((${#ACTIVE_PORTS[@]} == 0)); then
+            box_line "${YELLOW}Nenhuma porta Epro ativa.${NC}"
+        else
+            for ((INDEX=0; INDEX<${#ACTIVE_PORTS[@]}; INDEX++)); do
+                PORT=${ACTIVE_PORTS[$INDEX]}
+                FLAG=$(bhttp_flag_for_port "$PORT")
+                printf -v ACTION '%02d' "$((INDEX + 1))"
+                if [[ -f "$FLAG" ]]; then
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - ATIVAR BHTTP: ${GREEN}ON${NC}"
+                else
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - ATIVAR BHTTP: ${YELLOW}OFF${NC}"
+                fi
+            done
+        fi
+        box_mid
+        box_line "${WHITE}[00]${NC} - VOLTAR"
+        box_bottom
+        echo ""
+        read -r -p "Escolha a porta para alternar BHTTP (00 para voltar): " ACTION
+        [[ "$ACTION" == "00" || "$ACTION" == "0" || -z "$ACTION" ]] && return
+        if [[ "$ACTION" =~ ^[0-9]+$ ]] && ((10#$ACTION >= 1 && 10#$ACTION <= ${#ACTIVE_PORTS[@]})); then
+            PORT=${ACTIVE_PORTS[$((10#$ACTION - 1))]}
+            toggle_port_bhttp "$PORT"
+        fi
+    done
+}
+
 manage_multiprotocol() {
-    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG INDEX LANGUAGE
+    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG BHTTP_FLAG INDEX LANGUAGE
     local -a ACTIVE_PORTS=()
     while true; do
         ACTIVE_PORTS=()
@@ -1481,24 +1584,18 @@ manage_multiprotocol() {
                 PORT=${ACTIVE_PORTS[$INDEX]}
                 FLAG=$(multiprotocol_flag_for_port "$PORT")
                 HCR_FLAG=$(hcr_flag_for_port "$PORT")
+                BHTTP_FLAG=$(bhttp_flag_for_port "$PORT")
                 printf -v ACTION '%02d' "$((INDEX + 1))"
                 if [[ -f "$FLAG" ]]; then
-                    if [[ -f "$HCR_FLAG" ]]; then
-                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${GREEN}ON${NC} | HCR ${GREEN}ON${NC}"
-                    else
-                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${GREEN}$(language_text active "$LANGUAGE")${NC} | HCR ${YELLOW}OFF${NC}"
-                    fi
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${GREEN}ON${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
                 else
-                    if [[ -f "$HCR_FLAG" ]]; then
-                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${YELLOW}OFF${NC} | HCR ${GREEN}ON${NC}"
-                    else
-                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${YELLOW}OFF${NC} | HCR ${YELLOW}OFF${NC}"
-                    fi
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${YELLOW}OFF${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
                 fi
             done
         fi
         box_mid
         box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR POR PORTA"
+        box_line "${WHITE}[B]${NC} - ATIVAR/DESATIVAR BHTTP POR PORTA"
         box_line "${WHITE}[00]${NC} - $(language_text back "$LANGUAGE")"
         box_bottom
         echo ""
@@ -1507,6 +1604,10 @@ manage_multiprotocol() {
 
         if [[ "$ACTION" == "h" || "$ACTION" == "H" ]]; then
             manage_hcr_support
+            continue
+        fi
+        if [[ "$ACTION" == "b" || "$ACTION" == "B" ]]; then
+            manage_bhttp_support
             continue
         fi
 
@@ -1590,6 +1691,13 @@ close_service() {
     fi
     systemctl disable "$SERVICE" 2>/dev/null || true
     rm -f "$SERVICE_FILE"
+    if [[ "$SERVICE" =~ ^proxy-([0-9]+)\.service$ ]]; then
+        local PORT="${BASH_REMATCH[1]}"
+        rm -f -- "$(multiprotocol_flag_for_port "$PORT")" \
+            "$(hcr_flag_for_port "$PORT")" "$(bhttp_flag_for_port "$PORT")"
+        rm -f -- "${SYSTEMD_DIR}/proxy-${PORT}.service.d/hcr-backend.conf"
+        rmdir "${SYSTEMD_DIR}/proxy-${PORT}.service.d" 2>/dev/null || true
+    fi
     systemctl daemon-reload
     echo -e "${GREEN}${SERVICE} fechado!${NC}"
     read -r -p "Enter para continuar..." _
@@ -1960,7 +2068,8 @@ uninstall_proxy() {
     remove_owned_link "/usr/local/bin/mpro-integrated" "$LKPROXY_INTEGRATED"
     rm -f -- "${BYPASS_DIR}"/bypass-http-ssh-*.enabled \
         "${BYPASS_DIR}"/multiprotocol-*.enabled \
-        "${BYPASS_DIR}"/hcr-*.enabled
+        "${BYPASS_DIR}"/hcr-*.enabled \
+        "${BYPASS_DIR}"/bhttp-*.enabled
     if ! rm -f -- "$LKPROXY" "$LKPROXY_XHTTP" "$LKPROXY_INTEGRATED" \
         "/opt/mpro/proxy-websocket" "/opt/mpro/menu" "/opt/mpro/cert.pem" \
         "/opt/mpro/key.pem" "$LEGACY_MULTIPROTOCOL_FLAG" "${BYPASS_DIR}/hcr-server"; then
@@ -2128,7 +2237,7 @@ show_menu() {
     panel_mid_color "$AQUA"
     panel_line_color "$AQUA" "${YELLOW}${BOLD}⚙ PAINEL E CONFIGURAÇÕES${NC}"
     panel_line_color "$AQUA" "${WHITE}06${NC}  ${GREEN}Atualizar pelo GitHub${NC}"
-    panel_line_color "$AQUA" "${WHITE}07${NC}  ${GREEN}Multiprotocolo + Status + HCR${NC}"
+    panel_line_color "$AQUA" "${WHITE}07${NC}  ${GREEN}Multiprotocolo + Status + HCR + BHTTP${NC}"
     panel_line_color "$AQUA" "${WHITE}09${NC}  ${GREEN}Idioma do painel${NC}"
     panel_bottom_color "$AQUA"
     echo ""
