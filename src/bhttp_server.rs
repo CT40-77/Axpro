@@ -24,10 +24,13 @@ const HEADER_LEN: usize = 29;
 const MAX_FRAME_PAYLOAD: usize = 524_288;
 const DOWNLOAD_CHUNK: usize = 65_536;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+// Long-polling evita que um download ocioso seja interpretado pelo cliente
+// como fim da sessão. O cliente pode abrir outra requisição antes desse prazo.
+const DOWNLOAD_POLL_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_HEADER_LIMIT: usize = 8 * 1024;
 const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const BHTTP_UPGRADE_RESPONSE: &[u8] = b"HTTP/1.1 101 BHTTP\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nHTTP/1.1 200 BHTTP\r\n\r\n";
+const BHTTP_UPGRADE_RESPONSE: &[u8] = b"HTTP/1.1 101 BHTTP\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nKeep-Alive: timeout=120, max=100000\r\n\r\nHTTP/1.1 200 BHTTP\r\nConnection: keep-alive\r\nKeep-Alive: timeout=120, max=100000\r\n\r\n";
 
 #[derive(Clone)]
 pub struct BhttpServer {
@@ -198,7 +201,10 @@ impl Session {
                 return Err(error);
             }
         };
-        let _ = stream.set_nodelay(true);
+        // O relay BHTTP é persistente e transporta tanto tráfego interativo
+        // quanto transferências grandes; aplique os buffers/keepalive comuns
+        // antes de separar o socket em reader e writer.
+        crate::relay::tune_tcp_stream(&stream);
         let (reader, writer) = stream.into_split();
         let writer = Arc::new(Mutex::new(writer));
         let weak = Arc::downgrade(self);
@@ -238,7 +244,7 @@ impl Session {
 
     async fn take_download(&self, seq: u64, size: usize) -> Vec<u8> {
         let may_wait_for_banner = seq == 0;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + DOWNLOAD_POLL_TIMEOUT;
         loop {
             let notified = self.data_ready.notified();
             tokio::pin!(notified);
@@ -257,7 +263,10 @@ impl Session {
                     self.touch();
                     return chunk;
                 }
-                if buffer.eof || buffer.banner_delivered {
+                // Depois que o banner inicial foi entregue, um buffer vazio é
+                // apenas ausência temporária de dados, não EOF. Retornar aqui
+                // fazia o cliente fechar/reabrir a conexão repetidamente.
+                if buffer.eof {
                     return Vec::new();
                 }
             }
@@ -627,6 +636,7 @@ pub async fn handle_connection(
     server: &BhttpServer,
     http_header_len: Option<usize>,
 ) -> io::Result<()> {
+    crate::relay::tune_tcp_stream(&stream);
     if let Some(header_len) = http_header_len {
         let mut header = vec![0u8; header_len];
         stream.read_exact(&mut header).await?;
@@ -1055,6 +1065,34 @@ mod tests {
         drop(client);
         target.await.unwrap();
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_download_poll_waits_for_data_after_banner() {
+        let session = BhttpServer::new("127.0.0.1:22")
+            .get_or_create_session([0x71; 16])
+            .await;
+        session.download_buffer.lock().await.banner_delivered = true;
+
+        let mut waiting = {
+            let session = session.clone();
+            tokio::spawn(async move { session.take_download(1, 64).await })
+        };
+        assert!(
+            timeout(Duration::from_millis(100), async { (&mut waiting).await })
+                .await
+                .is_err()
+        );
+
+        session.download_buffer.lock().await.bytes.extend(b"alive");
+        session.data_ready.notify_waiters();
+        assert_eq!(
+            timeout(Duration::from_secs(1), waiting)
+                .await
+                .unwrap()
+                .unwrap(),
+            b"alive"
+        );
     }
 
     #[tokio::test]
