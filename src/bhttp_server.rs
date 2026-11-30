@@ -25,8 +25,9 @@ const MAX_FRAME_PAYLOAD: usize = 524_288;
 const DOWNLOAD_CHUNK: usize = 65_536;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 // Long-polling evita que um download ocioso seja interpretado pelo cliente
-// como fim da sessão. O cliente pode abrir outra requisição antes desse prazo.
-const DOWNLOAD_POLL_TIMEOUT: Duration = Duration::from_secs(30);
+// como fim da sessão. O BHTTP do aplicativo usa um timeout menor que 30s;
+// responder em 10s mantém o request vivo sem esperar o cliente reconectar.
+const DOWNLOAD_POLL_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_HEADER_LIMIT: usize = 8 * 1024;
 const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
