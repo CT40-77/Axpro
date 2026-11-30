@@ -1421,7 +1421,7 @@ manage_hcr_support() {
         box_top
         box_line "${WHITE}${BOLD}SUPORTE HCR POR PORTA${NC}"
         box_mid
-        box_line "Com a opção 7 ON na mesma porta, HCR e os outros protocolos são reconhecidos juntos."
+        box_line "Com a opção 7 ON na mesma porta, HCR funciona em conjunto com os outros protocolos."
         if ((${#ACTIVE_PORTS[@]} == 0)); then
             box_line "${YELLOW}Nenhuma porta Epro ativa.${NC}"
         else
@@ -1498,7 +1498,7 @@ manage_multiprotocol() {
             done
         fi
         box_mid
-        box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR POR PORTA (COMPATÍVEL COM OPÇÃO 7)"
+        box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR POR PORTA"
         box_line "${WHITE}[00]${NC} - $(language_text back "$LANGUAGE")"
         box_bottom
         echo ""
