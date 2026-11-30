@@ -1,7 +1,7 @@
 #!/bin/bash
 # Epro Installer - Version v3
 
-REPO_URL="https://github.com/CT40-77/Epro.git"
+REPO_URL="https://github.com/CT40-77/Xpro.git"
 REPO_BRANCH="main"
 CMD_NAME="epro"
 TOTAL_STEPS=7
