@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{sleep, timeout, Duration, Instant};
 
 const HCR_BACKEND_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HCR_BACKEND_RETRY_DELAY: Duration = Duration::from_millis(500);
@@ -60,8 +60,20 @@ pub async fn handle_hcr(mut socket: TcpStream) -> Result<()> {
     let mut hcr = connect_hcr_backend().await?;
     crate::relay::tune_hcr_stream(&hcr);
     info!("HCR multiprotocolo -> servidor oficial {HCR_BACKEND_ADDR}");
-    crate::relay::copy_bidirectional(&mut socket, &mut hcr).await?;
-    Ok(())
+    let started = Instant::now();
+    match crate::relay::copy_bidirectional(&mut socket, &mut hcr).await {
+        Ok((upload_bytes, download_bytes)) => {
+            info!(
+                "HCR relay encerrado: upload={upload_bytes} bytes, download={download_bytes} bytes, duração={:?}",
+                started.elapsed()
+            );
+            Ok(())
+        }
+        Err(error) => {
+            info!("HCR relay falhou após {:?}: {error}", started.elapsed());
+            Err(error.into())
+        }
+    }
 }
 
 async fn connect_hcr_backend() -> Result<TcpStream> {
