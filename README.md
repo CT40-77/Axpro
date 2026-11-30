@@ -25,7 +25,7 @@ Proxy multi-protocolo em Rust com suporte exclusivo para o protocolo xHTTP (Spli
 
 ```bash
 # Clonar ou copiar os arquivos para o servidor
-git clone https://github.com/Lacasot8/Epro.git
+git clone https://github.com/CT40-77/Epro.git
 cd Epro
 
 # Substituir os arquivos pelo v2.0
