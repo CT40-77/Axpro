@@ -1419,8 +1419,9 @@ manage_hcr_support() {
         show_banner
         echo ""
         box_top
-        box_line "${WHITE}${BOLD}SUPORTE HCR INDEPENDENTE POR PORTA${NC}"
+        box_line "${WHITE}${BOLD}SUPORTE HCR POR PORTA${NC}"
         box_mid
+        box_line "Com a opção 7 ON na mesma porta, HCR e os outros protocolos são reconhecidos juntos."
         if ((${#ACTIVE_PORTS[@]} == 0)); then
             box_line "${YELLOW}Nenhuma porta Epro ativa.${NC}"
         else
@@ -1449,7 +1450,7 @@ manage_hcr_support() {
 }
 
 manage_multiprotocol() {
-    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG INDEX LANGUAGE
+    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG INDEX LANGUAGE
     local -a ACTIVE_PORTS=()
     while true; do
         ACTIVE_PORTS=()
@@ -1479,16 +1480,25 @@ manage_multiprotocol() {
             for ((INDEX=0; INDEX<${#ACTIVE_PORTS[@]}; INDEX++)); do
                 PORT=${ACTIVE_PORTS[$INDEX]}
                 FLAG=$(multiprotocol_flag_for_port "$PORT")
+                HCR_FLAG=$(hcr_flag_for_port "$PORT")
                 printf -v ACTION '%02d' "$((INDEX + 1))"
                 if [[ -f "$FLAG" ]]; then
-                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${GREEN}$(language_text active "$LANGUAGE")${NC}"
+                    if [[ -f "$HCR_FLAG" ]]; then
+                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${GREEN}ON${NC} | HCR ${GREEN}ON${NC}"
+                    else
+                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${GREEN}$(language_text active "$LANGUAGE")${NC} | HCR ${YELLOW}OFF${NC}"
+                    fi
                 else
-                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${YELLOW}OFF${NC}"
+                    if [[ -f "$HCR_FLAG" ]]; then
+                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${YELLOW}OFF${NC} | HCR ${GREEN}ON${NC}"
+                    else
+                        box_line "${WHITE}[${ACTION}]${NC} ${PORT} - $(language_text multiprotocol "$LANGUAGE") ${YELLOW}OFF${NC} | HCR ${YELLOW}OFF${NC}"
+                    fi
                 fi
             done
         fi
         box_mid
-        box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR (SEM MULTIPROTOCOLO)"
+        box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR POR PORTA (COMPATÍVEL COM OPÇÃO 7)"
         box_line "${WHITE}[00]${NC} - $(language_text back "$LANGUAGE")"
         box_bottom
         echo ""

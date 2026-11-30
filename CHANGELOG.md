@@ -1,6 +1,8 @@
 # Mpro - Changelog
 
 ## Próxima versão - HCR na opção 7/H
+- Opção 7 + HCR: preserva a seleção independente por porta e mostra no menu quando ambos estão ON; conexões HCR continuam indo ao servidor oficial e os demais protocolos seguem pelo dispatcher.
+- HCR: deixa de herdar BBR/TCP_NOTSENT_LOWAT genéricos aplicados no accept antes da identificação do protocolo; opção 1 + HCR permanece no mesmo fluxo.
 - HCR: alinha o detector ao payload máximo de 256 KiB e passa `-max-upload-frame 262144` quando o binário oficial suporta a opção, evitando queda na transição do Speedtest para upload.
 - HCR: remove `TCP_USER_TIMEOUT` do relay e amplia para 1024 sessões/1024 por origem, evitando encerramentos e bloqueios durante Speedtest multiconexão.
 - HCR: reverte o frame de 32 KiB e o `TCP_NOTSENT_LOWAT` experimental no canal HCR após incompatibilidades de estabilidade; restaura 16 KiB e tuning conservador.

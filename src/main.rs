@@ -90,7 +90,8 @@ async fn start_http(
     loop {
         match listener.accept().await {
             Ok((client_stream, addr)) => {
-                relay::tune_tcp_stream(&client_stream);
+                // Não aplique BBR/TCP_NOTSENT_LOWAT antes de classificar o
+                // protocolo: conexões HCR usam tuning conservador próprio.
                 enable_quickack(&client_stream);
                 let status = status_arc.clone();
                 tokio::spawn(async move {
@@ -185,6 +186,9 @@ async fn handle_multiprotocol_client(
         }
         MultiprotocolRoute::Protocol(detected) => detected,
     };
+    // Tuning geral somente depois de descartar os caminhos HCR, para não
+    // contaminar seus sockets com as opções agressivas de outros túneis.
+    relay::tune_tcp_stream(&client_stream);
     println!("[MULTIPROTOCOLO] Detectado: {:?}", detected);
 
     match detected {
@@ -800,20 +804,25 @@ mod tests {
 
     #[tokio::test]
     async fn multiprotocol_with_hcr_routes_raw_frames_to_hcr() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let mut frame = vec![0u8; 62]; // Cabeçalho HCR de 62 bytes.
-        frame[0] = 1;
-        frame[1] = 1;
-        let client = tokio::spawn(async move {
-            let mut stream = TcpStream::connect(address).await.unwrap();
-            stream.write_all(&frame).await.unwrap();
-        });
-        let (server, _) = listener.accept().await.unwrap();
+        for opcode in 1..=6 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut frame = vec![0u8; 62]; // Cabeçalho HCR de 62 bytes.
+            frame[0] = opcode;
+            frame[1] = 1;
+            let client = tokio::spawn(async move {
+                let mut stream = TcpStream::connect(address).await.unwrap();
+                stream.write_all(&frame).await.unwrap();
+            });
+            let (server, _) = listener.accept().await.unwrap();
 
-        let route = detect_multiprotocol_route(&server, true).await.unwrap();
-        assert!(matches!(route, MultiprotocolRoute::HcrRaw));
-        client.await.unwrap();
+            let route = detect_multiprotocol_route(&server, true).await.unwrap();
+            assert!(
+                matches!(route, MultiprotocolRoute::HcrRaw),
+                "opcode {opcode}"
+            );
+            client.await.unwrap();
+        }
     }
 
     #[tokio::test]
