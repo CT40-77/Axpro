@@ -278,6 +278,23 @@ impl Session {
         }
     }
 
+    async fn take_download_nowait(&self, seq: u64, size: usize) -> Vec<u8> {
+        let mut buffer = self.download_buffer.lock().await;
+        if !buffer.banner_delivered && seq != 0 {
+            return Vec::new();
+        }
+        if buffer.bytes.is_empty() {
+            return Vec::new();
+        }
+        let count = size.max(1).min(buffer.bytes.len());
+        let chunk: Vec<u8> = buffer.bytes.drain(..count).collect();
+        if !buffer.banner_delivered {
+            buffer.banner_delivered = true;
+        }
+        self.touch();
+        chunk
+    }
+
     async fn take_download_slot(&self, seq: u64, size: usize) -> Vec<u8> {
         loop {
             let notified = self.slot_ready.notified();
@@ -327,7 +344,13 @@ impl Session {
             let mut chunks = Vec::with_capacity(count);
             for offset in 0..count {
                 let current_seq = seq.saturating_add(offset as u64);
-                let chunk = self.take_download(current_seq, size).await;
+                // Aguarda somente o primeiro bloco. Esperar o timeout em cada
+                // um dos 32 slots pode travar o lote por vários minutos.
+                let chunk = if offset == 0 {
+                    self.take_download(current_seq, size).await
+                } else {
+                    self.take_download_nowait(current_seq, size).await
+                };
                 slots.frames.insert(current_seq, chunk.clone());
                 chunks.push(chunk);
             }
@@ -682,7 +705,12 @@ pub async fn handle_connection(
                 }
             }
             MODE_DOWNLOAD => {
-                let data = session.take_download_slot(frame.seq, DOWNLOAD_CHUNK).await;
+                let requested_size = if frame.length_hint == 0 {
+                    DOWNLOAD_CHUNK
+                } else {
+                    (frame.length_hint as usize).clamp(1, MAX_FRAME_PAYLOAD)
+                };
+                let data = session.take_download_slot(frame.seq, requested_size).await;
                 send_download(&mut stream, &frame.sid, frame.seq, MODE_DOWNLOAD, &data).await?;
             }
             MODE_BATCH => {
