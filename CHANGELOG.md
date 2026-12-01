@@ -1,10 +1,15 @@
 # Mpro - Changelog
 
+## Próxima versão - BHTTP estável e comando xpro
+- BHTTP: aplica buffers limitados com backpressure para download e upload, ordenação de frames limitada, compatibilidade com payload iniciado em sequence 1, recuperação após recusa transitória do SSH e retenção segura de sessões ativas.
+- BHTTP: preserva o framing e os timeouts compatíveis com o cliente; inclui testes de regressão para buffers, janelas, sequence 1 e retry de conexão.
+- Menu: o instalador cria `/usr/local/bin/xpro`, a opção de atualização valida `CT40-77/Xpro` e a desinstalação remove o atalho `xpro`.
+
 ## Próxima versão - HCR e BHTTP na opção 7
 - Novo: tecla **B** na opção 7 abre o seletor BHTTP por porta; o marcador `bhttp-<porta>.enabled` é independente do HCR, e o encaminhamento BHTTP só é ativado com o multiprotocolo ON na mesma porta.
 - BHTTP: servidor Rust integrado ao dispatcher com probe BHP1, framing, cifra SHA-256/XOR, sessões SSH em `127.0.0.1:22`, upload, download, batch, ACK e Upgrade HTTP explicitamente marcado. Quadros HCR completos mantêm prioridade e seguem ao servidor HCR oficial.
 - Menu: exibe estados independentes de multiprotocolo, HCR e BHTTP; desligar BHTTP não altera HCR nem o multiprotocolo, e fechar/desinstalar remove seus marcadores.
-- Atualização: a opção 6 busca e valida `install.sh` de `CT40-77/Epro`, alinhando a instalação e as futuras atualizações com o repositório de destino.
+- Atualização: a opção 6 busca e valida `install.sh` de `CT40-77/Xpro`, alinhando a instalação e as futuras atualizações com o repositório de destino.
 - Opção 7 + HCR: preserva a seleção independente por porta e mostra no menu quando ambos estão ON; conexões HCR continuam indo ao servidor oficial e os demais protocolos seguem pelo dispatcher.
 - HCR: deixa de herdar BBR/TCP_NOTSENT_LOWAT genéricos aplicados no accept antes da identificação do protocolo; opção 1 + HCR permanece no mesmo fluxo.
 - HCR: alinha o detector ao payload máximo de 256 KiB e passa `-max-upload-frame 262144` quando o binário oficial suporta a opção, evitando queda na transição do Speedtest para upload.

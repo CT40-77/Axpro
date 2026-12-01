@@ -25,8 +25,8 @@ Proxy multi-protocolo em Rust com suporte exclusivo para o protocolo xHTTP (Spli
 
 ```bash
 # Clonar ou copiar os arquivos para o servidor
-git clone https://github.com/CT40-77/Epro.git
-cd Epro
+git clone https://github.com/CT40-77/Xpro.git
+cd Xpro
 
 # Substituir os arquivos pelo v2.0
 cp menu.sh menu_original.sh.backup
@@ -40,7 +40,7 @@ chmod +x install.sh
 ## Uso
 
 ```bash
-epro    # Comando principal para abrir o menu deste proxy
+xpro    # Comando principal para abrir o menu deste proxy
 ```
 
 ### Opção 01 — Configurar portas

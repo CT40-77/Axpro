@@ -1,9 +1,9 @@
 #!/bin/bash
-# Epro Installer - Version v3
+# Xpro Installer - Version v3
 
 REPO_URL="https://github.com/CT40-77/Xpro.git"
 REPO_BRANCH="main"
-CMD_NAME="epro"
+CMD_NAME="xpro"
 TOTAL_STEPS=7
 
 CURRENT_STEP=0
@@ -63,7 +63,7 @@ if [ "$EUID" -ne 0 ]; then
     log_error "Este script precisa ser executado como ROOT."
 fi
 
-# Memoriza somente serviços Epro ativos para restaurá-los depois da troca dos binários.
+# Memoriza somente serviços Xpro ativos para restaurá-los depois da troca dos binários.
 for SERVICE_FILE in /etc/systemd/system/proxy-*.service; do
     [ -f "$SERVICE_FILE" ] || continue
     if grep -Eq '^[[:space:]]*ExecStart=.*/opt/mpro/(proxy|proxy-xhttp|proxy-integrated)([[:space:]]|$)' "$SERVICE_FILE"; then
@@ -75,9 +75,9 @@ for SERVICE_FILE in /etc/systemd/system/proxy-*.service; do
 done
 
 clear
-echo -e "${CYAN}${BOLD}    E P R O  V E R S I O N  F R E E${NC}"
+echo -e "${CYAN}${BOLD}    X P R O  V E R S I O N  F R E E${NC}"
 echo -e "${BLUE}${BOLD}----------------------------------------${NC}"
-log_info "Iniciando instalação do Epro v3.1.0..."
+log_info "Iniciando instalação do Xpro v3.1.0..."
 
 # --- Etapa 1 ---
 show_progress "Verificando dependências..."
@@ -121,7 +121,7 @@ fi
 show_progress "Instalando binários..."
 mkdir -p /opt/mpro
 
-# Para somente os serviços Epro que estavam ativos; o menu epro continua
+# Para somente os serviços Xpro que estavam ativos; o menu xpro continua
 # executando durante a atualização.
 SERVICES_STOPPED=1
 for SERVICE in "${ACTIVE_AZPRO_SERVICES[@]}"; do

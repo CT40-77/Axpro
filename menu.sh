@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # ============================================
-# Epro Menu - Free v5
+# Xpro Menu - Free v5
 # ============================================
 
 LKPROXY="/opt/mpro/proxy"
@@ -75,7 +75,7 @@ language_text() {
         en:integrated) printf 'INTEGRATED PROTOCOL' ;;
         en:update) printf 'UPDATE FROM GITHUB' ;;
         en:status) printf 'MULTIPROTOCOL + STATUS + HCR + BHTTP' ;;
-        en:uninstall) printf 'UNINSTALL AZPRO' ;;
+        en:uninstall) printf 'UNINSTALL Xpro' ;;
         en:language) printf 'LANGUAGE / IDIOMA' ;;
         en:exit) printf 'EXIT' ;;
         en:choose) printf 'Choose an option:' ;;
@@ -102,17 +102,17 @@ language_text() {
         en:close_title) printf 'Close open port' ;;
         en:choose_port_restart) printf 'Choose port to restart:' ;;
         en:choose_port_close) printf 'Choose port to close:' ;;
-        en:no_active) printf 'No active Epro service.' ;;
+        en:no_active) printf 'No active Xpro service.' ;;
         en:special_open) printf 'OPEN / CONFIGURE' ;;
         en:special_restart) printf 'RESTART PORT' ;;
         en:special_close) printf 'CLOSE PORT' ;;
         en:choose_action) printf 'Choose an option:' ;;
-        en:update_title) printf 'Update Epro from GitHub' ;;
+        en:update_title) printf 'Update Xpro from GitHub' ;;
         en:update_rebuild) printf 'The update recompiles the binaries.' ;;
         en:update_restart) printf 'Services may restart.' ;;
         en:update_reload) printf 'The menu will reload when finished.' ;;
         en:update_confirm) printf 'Continue with the update? (y/N):' ;;
-        en:uninstall_title) printf 'UNINSTALL Epro' ;;
+        en:uninstall_title) printf 'UNINSTALL Xpro' ;;
         en:uninstall_desc1) printf 'Stops services and removes proxy binaries.' ;;
         en:uninstall_desc2) printf 'Removes TLS certificates from /opt/mpro.' ;;
         en:uninstall_desc3) printf 'Preserves SSH, Rust, OpenSSL and other files.' ;;
@@ -130,7 +130,7 @@ language_text() {
         es:integrated) printf 'PROTOCOLO INTEGRADO' ;;
         es:update) printf 'ACTUALIZAR DESDE GITHUB' ;;
         es:status) printf 'MULTIPROTOCOLO + ESTADO + HCR + BHTTP' ;;
-        es:uninstall) printf 'DESINSTALAR AZPRO' ;;
+        es:uninstall) printf 'DESINSTALAR Xpro' ;;
         es:language) printf 'IDIOMA / LANGUAGE' ;;
         es:exit) printf 'SALIR' ;;
         es:choose) printf 'Seleccione una opción:' ;;
@@ -157,17 +157,17 @@ language_text() {
         es:close_title) printf 'Cerrar puerto abierto' ;;
         es:choose_port_restart) printf 'Elija el puerto para reiniciar:' ;;
         es:choose_port_close) printf 'Elija el puerto para cerrar:' ;;
-        es:no_active) printf 'Ningún servicio Epro activo.' ;;
+        es:no_active) printf 'Ningún servicio Xpro activo.' ;;
         es:special_open) printf 'ABRIR / CONFIGURAR' ;;
         es:special_restart) printf 'REINICIAR PUERTO' ;;
         es:special_close) printf 'CERRAR PUERTO' ;;
         es:choose_action) printf 'Seleccione una opción:' ;;
-        es:update_title) printf 'Actualizar Epro desde GitHub' ;;
+        es:update_title) printf 'Actualizar Xpro desde GitHub' ;;
         es:update_rebuild) printf 'La actualización recompila los binarios.' ;;
         es:update_restart) printf 'Los servicios pueden reiniciarse.' ;;
         es:update_reload) printf 'El menú se recargará al terminar.' ;;
         es:update_confirm) printf '¿Continuar con la actualización? (s/N):' ;;
-        es:uninstall_title) printf 'DESINSTALAR Epro' ;;
+        es:uninstall_title) printf 'DESINSTALAR Xpro' ;;
         es:uninstall_desc1) printf 'Detiene servicios y elimina binarios del proxy.' ;;
         es:uninstall_desc2) printf 'Elimina certificados TLS de /opt/mpro.' ;;
         es:uninstall_desc3) printf 'Conserva SSH, Rust, OpenSSL y otros archivos.' ;;
@@ -185,7 +185,7 @@ language_text() {
         pt-BR:integrated) printf 'PROTOCOLO INTEGRADO' ;;
         pt-BR:update) printf 'ATUALIZAR PELO GITHUB' ;;
         pt-BR:status) printf 'Multiprotocolo + Status + HCR + BHTTP' ;;
-        pt-BR:uninstall) printf 'DESINSTALAR AZPRO' ;;
+        pt-BR:uninstall) printf 'DESINSTALAR Xpro' ;;
         pt-BR:language) printf 'IDIOMA / LANGUAGE' ;;
         pt-BR:exit) printf 'SAIR' ;;
         pt-BR:choose) printf 'Escolha uma opção:' ;;
@@ -212,17 +212,17 @@ language_text() {
         pt-BR:close_title) printf 'Fechar porta aberta' ;;
         pt-BR:choose_port_restart) printf 'Escolha a porta para reiniciar:' ;;
         pt-BR:choose_port_close) printf 'Escolha a porta para fechar:' ;;
-        pt-BR:no_active) printf 'Nenhum serviço Epro ativo.' ;;
+        pt-BR:no_active) printf 'Nenhum serviço Xpro ativo.' ;;
         pt-BR:special_open) printf 'ABRIR / CONFIGURAR' ;;
         pt-BR:special_restart) printf 'REINICIAR PORTA' ;;
         pt-BR:special_close) printf 'FECHAR PORTA' ;;
         pt-BR:choose_action) printf 'Escolha uma opção:' ;;
-        pt-BR:update_title) printf 'Atualizar Epro pelo GitHub' ;;
+        pt-BR:update_title) printf 'Atualizar Xpro pelo GitHub' ;;
         pt-BR:update_rebuild) printf 'A atualização recompila os binários.' ;;
         pt-BR:update_restart) printf 'Os serviços podem reiniciar.' ;;
         pt-BR:update_reload) printf 'O menu será recarregado ao terminar.' ;;
         pt-BR:update_confirm) printf 'Continuar com a atualização? (s/N):' ;;
-        pt-BR:uninstall_title) printf 'DESINSTALAR Epro' ;;
+        pt-BR:uninstall_title) printf 'DESINSTALAR Xpro' ;;
         pt-BR:uninstall_desc1) printf 'Para serviços e remove binários do proxy.' ;;
         pt-BR:uninstall_desc2) printf 'Remove certificados TLS de /opt/mpro.' ;;
         pt-BR:uninstall_desc3) printf 'Preserva SSH, Rust, OpenSSL e demais arquivos.' ;;
@@ -1427,7 +1427,7 @@ manage_hcr_support() {
         box_mid
         box_line "Com a opção 7 ON na mesma porta, HCR funciona em conjunto com os outros protocolos."
         if ((${#ACTIVE_PORTS[@]} == 0)); then
-            box_line "${YELLOW}Nenhuma porta Epro ativa.${NC}"
+            box_line "${YELLOW}Nenhuma porta Xpro ativa.${NC}"
         else
             for ((INDEX=0; INDEX<${#ACTIVE_PORTS[@]}; INDEX++)); do
                 PORT=${ACTIVE_PORTS[$INDEX]}
@@ -1526,7 +1526,7 @@ manage_bhttp_support() {
         box_mid
         box_line "Ative o multiprotocolo [7] na mesma porta antes de habilitar o BHTTP."
         if ((${#ACTIVE_PORTS[@]} == 0)); then
-            box_line "${YELLOW}Nenhuma porta Epro ativa.${NC}"
+            box_line "${YELLOW}Nenhuma porta Xpro ativa.${NC}"
         else
             for ((INDEX=0; INDEX<${#ACTIVE_PORTS[@]}; INDEX++)); do
                 PORT=${ACTIVE_PORTS[$INDEX]}
@@ -1927,7 +1927,7 @@ update_from_github() {
         return
     }
     if ! run_update_step "Baixando instalador do GitHub" curl -fsSL --connect-timeout 15 --max-time 60 \
-        "https://raw.githubusercontent.com/CT40-77/Epro/main/install.sh" \
+        "https://raw.githubusercontent.com/CT40-77/Xpro/main/install.sh" \
         -o "$UPDATE_SCRIPT"; then
         rm -f "$UPDATE_SCRIPT"
         echo -e "${RED}Falha ao baixar o instalador. Nada foi atualizado.${NC}"
@@ -1935,7 +1935,7 @@ update_from_github() {
         return
     fi
 
-    if ! run_update_step "Validando fonte do instalador" grep -q 'REPO_URL="https://github.com/CT40-77/Epro.git"' "$UPDATE_SCRIPT"; then
+    if ! run_update_step "Validando fonte do instalador" grep -q 'REPO_URL="https://github.com/CT40-77/Xpro.git"' "$UPDATE_SCRIPT"; then
         rm -f "$UPDATE_SCRIPT"
         echo -e "${RED}O arquivo baixado não passou na validação do repositório.${NC}"
         read -r -p "Enter para continuar..." _
@@ -1983,7 +1983,7 @@ uninstall_proxy() {
     echo ""
 
     if [[ "$EUID" -ne 0 ]]; then
-        echo -e "${RED}Execute epro como root para desinstalar.${NC}"
+        echo -e "${RED}Execute xpro como root para desinstalar.${NC}"
         read -r -p "Enter para voltar..." _
         return 1
     fi
@@ -2059,7 +2059,7 @@ uninstall_proxy() {
         fi
     done
 
-    remove_owned_link "/usr/local/bin/epro" "/opt/mpro/menu"
+    remove_owned_link "/usr/local/bin/xpro" "/opt/mpro/menu"
     remove_owned_link "/usr/local/bin/azpro" "/opt/mpro/menu"
     remove_owned_link "/usr/local/bin/wzpro" "/opt/mpro/menu"
     remove_owned_link "/usr/local/bin/wspro" "/opt/mpro/menu"
@@ -2081,7 +2081,7 @@ uninstall_proxy() {
     rmdir /var/cache/azpro /var/cache/wzpro 2>/dev/null || true
     rmdir /opt/mpro 2>/dev/null || true
 
-    echo -e "${GREEN}Epro desinstalado. SSH e dependências do sistema foram preservados.${NC}"
+    echo -e "${GREEN}Xpro desinstalado. SSH e dependências do sistema foram preservados.${NC}"
     echo -e "${YELLOW}Arquivos não reconhecidos em /opt/mpro, se houver, foram preservados.${NC}"
     sleep 3
     exit 0
@@ -2252,7 +2252,7 @@ show_menu() {
     echo ""
 
     panel_top_color "$RED"
-    panel_line_color "$RED" "${RED}08  Lixeira  Desinstalar Epro${NC}"
+    panel_line_color "$RED" "${RED}08  Lixeira  Desinstalar Xpro${NC}"
     panel_line_color "$RED" "${WHITE}00  Sair do painel${NC}"
     panel_bottom_color "$RED"
     echo ""

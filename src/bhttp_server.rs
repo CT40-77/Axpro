@@ -23,6 +23,10 @@ const STATUS_DATA: u8 = 2;
 const HEADER_LEN: usize = 29;
 const MAX_FRAME_PAYLOAD: usize = 524_288;
 const DOWNLOAD_CHUNK: usize = 65_536;
+const MAX_DOWNLOAD_BUFFER: usize = 2 * 1024 * 1024;
+const MAX_UPLOAD_PENDING_BYTES: usize = 4 * 1024 * 1024;
+const MAX_UPLOAD_PENDING_FRAMES: usize = 64;
+const MAX_UPLOAD_SEQUENCE_GAP: u64 = 64;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 // Long-polling evita que um download ocioso seja interpretado pelo cliente
 // como fim da sessão. O BHTTP do aplicativo usa um timeout menor que 30s;
@@ -53,6 +57,7 @@ struct TargetState {
 #[derive(Default)]
 struct UploadState {
     next_seq: u64,
+    pending_bytes: usize,
     pending: BTreeMap<u64, Vec<u8>>,
 }
 
@@ -73,13 +78,27 @@ struct DownloadSlots {
 
 struct Session {
     sid: [u8; 16],
+    active_connections: AtomicU64,
     target: Mutex<TargetState>,
     upload: Mutex<UploadState>,
     download_buffer: Mutex<DownloadBuffer>,
     download_slots: Mutex<DownloadSlots>,
     data_ready: Notify,
+    space_ready: Notify,
     slot_ready: Notify,
     last_seen: AtomicU64,
+}
+
+struct ActiveSessionGuard {
+    session: Arc<Session>,
+}
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        self.session
+            .active_connections
+            .fetch_sub(1, Ordering::Release);
+    }
 }
 
 struct Frame {
@@ -115,6 +134,17 @@ impl BhttpServer {
             .clone()
     }
 
+    async fn acquire_session(&self, sid: [u8; 16]) -> ActiveSessionGuard {
+        let mut sessions = self.inner.sessions.lock().await;
+        let session = sessions
+            .entry(sid)
+            .or_insert_with(|| Arc::new(Session::new(sid)))
+            .clone();
+        session.active_connections.fetch_add(1, Ordering::AcqRel);
+        session.touch();
+        ActiveSessionGuard { session }
+    }
+
     pub async fn has_session(&self, sid: &[u8; 16]) -> bool {
         self.inner.sessions.lock().await.contains_key(sid)
     }
@@ -128,13 +158,21 @@ impl BhttpServer {
                 let keys: Vec<_> = sessions
                     .iter()
                     .filter_map(|(sid, session)| {
-                        (now.saturating_sub(session.last_seen.load(Ordering::Relaxed))
-                            >= IDLE_TIMEOUT.as_secs())
+                        (session.active_connections.load(Ordering::Acquire) == 0
+                            && now.saturating_sub(session.last_seen.load(Ordering::Relaxed))
+                                >= IDLE_TIMEOUT.as_secs())
                         .then_some(*sid)
                     })
                     .collect();
                 keys.into_iter()
-                    .filter_map(|sid| sessions.remove(&sid))
+                    .filter_map(|sid| {
+                        let stale = sessions.get(&sid).is_some_and(|session| {
+                            session.active_connections.load(Ordering::Acquire) == 0
+                                && now.saturating_sub(session.last_seen.load(Ordering::Relaxed))
+                                    >= IDLE_TIMEOUT.as_secs()
+                        });
+                        stale.then(|| sessions.remove(&sid)).flatten()
+                    })
                     .collect::<Vec<_>>()
             };
             for session in stale {
@@ -148,6 +186,7 @@ impl Session {
     fn new(sid: [u8; 16]) -> Self {
         Self {
             sid,
+            active_connections: AtomicU64::new(0),
             target: Mutex::new(TargetState {
                 started: false,
                 error: None,
@@ -158,6 +197,7 @@ impl Session {
             download_buffer: Mutex::new(DownloadBuffer::default()),
             download_slots: Mutex::new(DownloadSlots::default()),
             data_ready: Notify::new(),
+            space_ready: Notify::new(),
             slot_ready: Notify::new(),
             last_seen: AtomicU64::new(unix_seconds()),
         }
@@ -165,6 +205,47 @@ impl Session {
 
     fn touch(&self) {
         self.last_seen.store(unix_seconds(), Ordering::Relaxed);
+    }
+
+    async fn push_download_data(&self, data: &[u8]) {
+        let mut offset = 0;
+        while offset < data.len() {
+            let notified = self.space_ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let mut buffer = self.download_buffer.lock().await;
+            if buffer.eof {
+                return;
+            }
+            let available = MAX_DOWNLOAD_BUFFER.saturating_sub(buffer.bytes.len());
+            if available == 0 {
+                drop(buffer);
+                notified.await;
+                continue;
+            }
+            let count = available.min(data.len() - offset);
+            buffer.bytes.extend(&data[offset..offset + count]);
+            offset += count;
+            drop(buffer);
+            self.touch();
+            self.data_ready.notify_waiters();
+        }
+    }
+
+    async fn fail_target(&self, error: &io::Error) {
+        let (writer, reader_abort) = {
+            let mut target = self.target.lock().await;
+            target.started = true;
+            target.error = Some(error.to_string());
+            (target.writer.take(), target.reader_abort.take())
+        };
+        if let Some(abort) = reader_abort {
+            abort.abort();
+        }
+        if let Some(writer) = writer {
+            let _ = writer.lock().await.shutdown().await;
+        }
+        self.mark_target_eof().await;
     }
 
     async fn ensure_target(
@@ -190,15 +271,15 @@ impl Session {
         let stream = match connected {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
+                target.started = false;
                 target.error = Some(error.to_string());
-                self.mark_target_eof().await;
                 return Err(error);
             }
             Err(_) => {
                 let error =
                     io::Error::new(ErrorKind::TimedOut, "timeout connecting BHTTP SSH target");
+                target.started = false;
                 target.error = Some(error.to_string());
-                self.mark_target_eof().await;
                 return Err(error);
             }
         };
@@ -206,6 +287,7 @@ impl Session {
         // quanto transferências grandes; aplique os buffers/keepalive comuns
         // antes de separar o socket em reader e writer.
         crate::relay::tune_tcp_stream(&stream);
+        target.error = None;
         let (reader, writer) = stream.into_split();
         let writer = Arc::new(Mutex::new(writer));
         let weak = Arc::downgrade(self);
@@ -228,14 +310,50 @@ impl Session {
         if seq < upload.next_seq {
             return Ok(());
         }
-        upload.pending.entry(seq).or_insert(payload);
+        // Alguns clientes usam o frame UPLOAD seq=0 vazio apenas para
+        // registrar a sessão e iniciam os dados em seq=1. Como o registro é
+        // tratado fora de write_upload, aceite essa convenção sem bloquear a
+        // fila esperando um payload seq=0 que nunca virá. A convenção antiga,
+        // com dados iniciando em seq=0, continua válida.
+        if upload.next_seq == 0 && seq == 1 && upload.pending.is_empty() {
+            upload.next_seq = 1;
+        }
+        if seq.saturating_sub(upload.next_seq) > MAX_UPLOAD_SEQUENCE_GAP {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "BHTTP upload sequence gap too large",
+            ));
+        }
+        if !upload.pending.contains_key(&seq) {
+            let is_next = seq == upload.next_seq;
+            if !is_next
+                && (upload.pending.len() >= MAX_UPLOAD_PENDING_FRAMES
+                    || upload.pending_bytes.saturating_add(payload.len())
+                        > MAX_UPLOAD_PENDING_BYTES)
+            {
+                return Err(io::Error::new(
+                    ErrorKind::WouldBlock,
+                    "BHTTP upload reorder buffer is full",
+                ));
+            }
+            upload.pending_bytes += payload.len();
+            upload.pending.insert(seq, payload);
+        }
         loop {
             let next_seq = upload.next_seq;
             let Some(chunk) = upload.pending.remove(&next_seq) else {
                 break;
             };
+            upload.pending_bytes = upload.pending_bytes.saturating_sub(chunk.len());
             if !chunk.is_empty() {
-                writer.lock().await.write_all(&chunk).await?;
+                let result = {
+                    let mut target_writer = writer.lock().await;
+                    target_writer.write_all(&chunk).await
+                };
+                if let Err(error) = result {
+                    self.fail_target(&error).await;
+                    return Err(error);
+                }
             }
             upload.next_seq = upload.next_seq.saturating_add(1);
             self.touch();
@@ -262,6 +380,8 @@ impl Session {
                         buffer.banner_delivered = true;
                     }
                     self.touch();
+                    drop(buffer);
+                    self.space_ready.notify_waiters();
                     return chunk;
                 }
                 // Depois que o banner inicial foi entregue, um buffer vazio é
@@ -292,6 +412,8 @@ impl Session {
             buffer.banner_delivered = true;
         }
         self.touch();
+        drop(buffer);
+        self.space_ready.notify_waiters();
         chunk
     }
 
@@ -301,7 +423,15 @@ impl Session {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let mut slots = self.download_slots.lock().await;
-            if seq > slots.next_seq && !slots.closed {
+            if slots.next_seq == 0 && seq == 1 && slots.frames.is_empty() {
+                // Alguns clientes reservam seq=0 para registrar a sessão e
+                // iniciam as requisições reais de download em seq=1.
+                slots.next_seq = 1;
+            }
+            if seq > slots.next_seq {
+                if slots.closed {
+                    return Vec::new();
+                }
                 drop(slots);
                 notified.await;
                 continue;
@@ -310,7 +440,9 @@ impl Session {
                 return slots.frames.get(&seq).cloned().unwrap_or_default();
             }
             let chunk = self.take_download(seq, size).await;
-            slots.frames.insert(seq, chunk.clone());
+            if !chunk.is_empty() {
+                slots.frames.insert(seq, chunk.clone());
+            }
             slots.next_seq = slots.next_seq.saturating_add(1);
             self.touch();
             drop(slots);
@@ -325,7 +457,15 @@ impl Session {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let mut slots = self.download_slots.lock().await;
-            if seq > slots.next_seq && !slots.closed {
+            if slots.next_seq == 0 && seq == 1 && slots.frames.is_empty() {
+                // Mesma convenção do download unitário: seq=0 pode ser
+                // reservado pelo cliente para registrar a sessão.
+                slots.next_seq = 1;
+            }
+            if seq > slots.next_seq {
+                if slots.closed {
+                    return vec![Vec::new(); count];
+                }
                 drop(slots);
                 notified.await;
                 continue;
@@ -351,7 +491,9 @@ impl Session {
                 } else {
                     self.take_download_nowait(current_seq, size).await
                 };
-                slots.frames.insert(current_seq, chunk.clone());
+                if !chunk.is_empty() {
+                    slots.frames.insert(current_seq, chunk.clone());
+                }
                 chunks.push(chunk);
             }
             slots.next_seq = slots.next_seq.saturating_add(count as u64);
@@ -364,6 +506,9 @@ impl Session {
 
     async fn acknowledge_download(&self, seq: u64) {
         let mut slots = self.download_slots.lock().await;
+        if seq >= slots.next_seq {
+            return;
+        }
         if slots.acked_seq.is_some_and(|acked| seq <= acked) {
             return;
         }
@@ -383,6 +528,7 @@ impl Session {
         self.download_buffer.lock().await.eof = true;
         self.download_slots.lock().await.closed = true;
         self.data_ready.notify_waiters();
+        self.space_ready.notify_waiters();
         self.slot_ready.notify_waiters();
     }
 
@@ -410,14 +556,7 @@ async fn read_ssh_target(mut reader: OwnedReadHalf, session: std::sync::Weak<Ses
                 let Some(session) = session.upgrade() else {
                     return;
                 };
-                session
-                    .download_buffer
-                    .lock()
-                    .await
-                    .bytes
-                    .extend(&buffer[..length]);
-                session.touch();
-                session.data_ready.notify_waiters();
+                session.push_download_data(&buffer[..length]).await;
             }
         }
     }
@@ -669,6 +808,7 @@ pub async fn handle_connection(
     }
 
     let mut pending = Vec::new();
+    let mut active_sessions: HashMap<[u8; 16], ActiveSessionGuard> = HashMap::new();
     loop {
         let frame = match read_frame(&mut stream, &mut pending).await {
             Ok(frame) => frame,
@@ -679,7 +819,14 @@ pub async fn handle_connection(
             handle_probe(&mut stream, &frame).await?;
             return Ok(());
         }
-        let session = server.get_or_create_session(frame.sid).await;
+        if !active_sessions.contains_key(&frame.sid) {
+            active_sessions.insert(frame.sid, server.acquire_session(frame.sid).await);
+        }
+        let session = active_sessions
+            .get(&frame.sid)
+            .expect("BHTTP session guard inserted")
+            .session
+            .clone();
         session.touch();
         match frame.mode {
             MODE_UPLOAD => {
@@ -710,6 +857,10 @@ pub async fn handle_connection(
                 } else {
                     (frame.length_hint as usize).clamp(1, MAX_FRAME_PAYLOAD)
                 };
+                if session.ensure_target(&server.target_addr).await.is_err() {
+                    send_status(&mut stream, STATUS_ERROR, b"SSH target unavailable").await?;
+                    continue;
+                }
                 let data = session.take_download_slot(frame.seq, requested_size).await;
                 send_download(&mut stream, &frame.sid, frame.seq, MODE_DOWNLOAD, &data).await?;
             }
@@ -723,6 +874,10 @@ pub async fn handle_connection(
                 let requested_count = u16::from_be_bytes(clear[4..6].try_into().unwrap()) as usize;
                 let chunk_size = requested_size.clamp(1, 524_284);
                 let count = requested_count.clamp(1, 256);
+                if session.ensure_target(&server.target_addr).await.is_err() {
+                    send_status(&mut stream, STATUS_ERROR, b"SSH target unavailable").await?;
+                    continue;
+                }
                 let chunks = session
                     .take_download_batch(frame.seq, chunk_size, count)
                     .await;
@@ -827,12 +982,11 @@ async fn handle_probe(stream: &mut TcpStream, frame: &Frame) -> io::Result<()> {
 }
 
 async fn send_status(stream: &mut TcpStream, status: u8, data: &[u8]) -> io::Result<()> {
-    stream.write_all(&[status]).await?;
-    stream.write_all(&(data.len() as u32).to_be_bytes()).await?;
-    if !data.is_empty() {
-        stream.write_all(data).await?;
-    }
-    Ok(())
+    let mut response = Vec::with_capacity(5 + data.len());
+    response.push(status);
+    response.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    response.extend_from_slice(data);
+    stream.write_all(&response).await
 }
 
 async fn send_download(
@@ -843,10 +997,13 @@ async fn send_download(
     data: &[u8],
 ) -> io::Result<()> {
     let encrypted = crypt(data, sid, mode, seq, true);
-    let mut payload = Vec::with_capacity(4 + encrypted.len());
-    payload.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    payload.extend_from_slice(&encrypted);
-    send_status(stream, STATUS_DATA, &payload).await
+    let payload_len = 4 + encrypted.len();
+    let mut response = Vec::with_capacity(5 + payload_len);
+    response.push(STATUS_DATA);
+    response.extend_from_slice(&(payload_len as u32).to_be_bytes());
+    response.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    response.extend_from_slice(&encrypted);
+    stream.write_all(&response).await
 }
 
 fn crypt(data: &[u8], sid: &[u8; 16], mode: u8, seq: u64, isr: bool) -> Vec<u8> {
@@ -882,8 +1039,8 @@ fn unix_seconds() -> u64 {
 mod tests {
     use super::{
         crypt, detect_candidate, detect_confident, detect_marked_http_upgrade, handle_connection,
-        BhttpRoute, BhttpServer, MODE_ACK, MODE_BATCH, MODE_DOWNLOAD, MODE_PROBE, MODE_UPLOAD,
-        STATUS_DATA, STATUS_OK,
+        BhttpRoute, BhttpServer, Session, MAX_DOWNLOAD_BUFFER, MODE_ACK, MODE_BATCH, MODE_DOWNLOAD,
+        MODE_PROBE, MODE_UPLOAD, STATUS_DATA, STATUS_OK,
     };
     use std::io;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -913,6 +1070,183 @@ mod tests {
         let mut payload = vec![0u8; len];
         stream.read_exact(&mut payload).await?;
         Ok((header[0], payload))
+    }
+
+    #[tokio::test]
+    async fn download_buffer_applies_backpressure_and_resumes_after_poll() {
+        let session = std::sync::Arc::new(Session::new([0x31; 16]));
+        let payload = vec![0x5a; MAX_DOWNLOAD_BUFFER + 64 * 1024];
+        let producer_session = session.clone();
+        let producer = tokio::spawn(async move {
+            producer_session.push_download_data(&payload).await;
+        });
+
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if session.download_buffer.lock().await.bytes.len() == MAX_DOWNLOAD_BUFFER {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("producer should fill the bounded buffer");
+        assert_eq!(
+            session.download_buffer.lock().await.bytes.len(),
+            MAX_DOWNLOAD_BUFFER
+        );
+
+        let first = session.take_download(0, MAX_DOWNLOAD_BUFFER).await;
+        assert_eq!(first.len(), MAX_DOWNLOAD_BUFFER);
+        timeout(Duration::from_secs(2), producer)
+            .await
+            .expect("producer should resume after the poll frees space")
+            .unwrap();
+        assert_eq!(session.download_buffer.lock().await.bytes.len(), 64 * 1024);
+    }
+
+    #[tokio::test]
+    async fn upload_frames_arriving_out_of_order_are_written_in_sequence() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = listener.local_addr().unwrap().to_string();
+        let target = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = [0u8; 16];
+            stream.read_exact(&mut received).await.unwrap();
+            assert_eq!(&received, b"firstsecondthird");
+        });
+
+        let session = std::sync::Arc::new(Session::new([0x32; 16]));
+        session
+            .write_upload(2, b"third".to_vec(), &target_addr)
+            .await
+            .unwrap();
+        assert_eq!(session.upload.lock().await.pending_bytes, 5);
+        session
+            .write_upload(1, b"second".to_vec(), &target_addr)
+            .await
+            .unwrap();
+        assert_eq!(session.upload.lock().await.pending_bytes, 11);
+        session
+            .write_upload(0, b"first".to_vec(), &target_addr)
+            .await
+            .unwrap();
+        assert_eq!(session.upload.lock().await.pending_bytes, 0);
+        target.await.unwrap();
+
+        let error = session
+            .write_upload(100, vec![0], &target_addr)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn expected_upload_frame_can_drain_a_full_reorder_buffer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = listener.local_addr().unwrap().to_string();
+        let target = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = vec![0u8; 9 * super::MAX_FRAME_PAYLOAD];
+            stream.read_exact(&mut received).await.unwrap();
+            for (seq, chunk) in received.chunks_exact(super::MAX_FRAME_PAYLOAD).enumerate() {
+                assert!(chunk.iter().all(|byte| *byte == seq as u8));
+            }
+        });
+
+        let session = std::sync::Arc::new(Session::new([0x36; 16]));
+        session
+            .write_upload(2, vec![2; super::MAX_FRAME_PAYLOAD], &target_addr)
+            .await
+            .unwrap();
+        session
+            .write_upload(1, vec![1; super::MAX_FRAME_PAYLOAD], &target_addr)
+            .await
+            .unwrap();
+        for seq in 3..=8 {
+            session
+                .write_upload(seq, vec![seq as u8; super::MAX_FRAME_PAYLOAD], &target_addr)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            session.upload.lock().await.pending_bytes,
+            super::MAX_UPLOAD_PENDING_BYTES
+        );
+        session
+            .write_upload(0, vec![0; super::MAX_FRAME_PAYLOAD], &target_addr)
+            .await
+            .unwrap();
+        assert_eq!(session.upload.lock().await.pending_bytes, 0);
+        target.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn target_connection_can_retry_after_a_transient_refusal() {
+        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = reserved.local_addr().unwrap().to_string();
+        drop(reserved);
+
+        let session = std::sync::Arc::new(Session::new([0x34; 16]));
+        assert!(session.ensure_target(&target_addr).await.is_err());
+        assert!(!session.target.lock().await.started);
+
+        let listener = TcpListener::bind(&target_addr).await.unwrap();
+        let target = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut payload = [0u8; 5];
+            stream.read_exact(&mut payload).await.unwrap();
+            assert_eq!(&payload, b"retry");
+        });
+        let writer = session.ensure_target(&target_addr).await.unwrap();
+        writer.lock().await.write_all(b"retry").await.unwrap();
+        target.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_bhttp_session_is_tracked_until_connection_guard_drops() {
+        let server = BhttpServer::new("127.0.0.1:22");
+        let sid = [0x35; 16];
+        let guard = server.acquire_session(sid).await;
+        let session = server.get_or_create_session(sid).await;
+        assert_eq!(
+            session
+                .active_connections
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+        drop(guard);
+        assert_eq!(
+            session
+                .active_connections
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_download_polls_do_not_retain_slots_or_reorder_after_eof() {
+        let session = Session::new([0x33; 16]);
+        session.push_download_data(b"banner").await;
+        session.mark_target_eof().await;
+
+        assert!(session.take_download_slot(2, 1024).await.is_empty());
+        assert_eq!(session.download_slots.lock().await.next_seq, 0);
+        assert_eq!(session.take_download_slot(0, 1024).await, b"banner");
+        assert!(session.take_download_slot(1, 1024).await.is_empty());
+
+        for seq in 2..2_002 {
+            assert!(session.take_download_slot(seq, 1024).await.is_empty());
+        }
+        let slots = session.download_slots.lock().await;
+        assert_eq!(slots.next_seq, 2_002);
+        assert_eq!(slots.frames.len(), 1);
+        drop(slots);
+
+        session.acknowledge_download(2_002).await;
+        assert_eq!(session.download_slots.lock().await.frames.len(), 1);
+        session.acknowledge_download(2_001).await;
+        assert!(session.download_slots.lock().await.frames.is_empty());
     }
 
     #[test]
@@ -1094,6 +1428,26 @@ mod tests {
         drop(client);
         target.await.unwrap();
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upload_data_can_start_at_seq_one_after_registration() {
+        let ssh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = ssh_listener.local_addr().unwrap().to_string();
+        let target = tokio::spawn(async move {
+            let (mut stream, _) = ssh_listener.accept().await.unwrap();
+            let mut bytes = [0u8; 5];
+            stream.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"hello");
+        });
+
+        let server = BhttpServer::new(target_addr);
+        let session = server.get_or_create_session([0x73; 16]).await;
+        session
+            .write_upload(1, b"hello".to_vec(), &server.target_addr)
+            .await
+            .unwrap();
+        target.await.unwrap();
     }
 
     #[tokio::test]
