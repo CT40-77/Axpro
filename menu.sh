@@ -74,7 +74,7 @@ language_text() {
         en:xhttp) printf 'XHTTP + SSL TUNNEL' ;;
         en:integrated) printf 'INTEGRATED PROTOCOL' ;;
         en:update) printf 'UPDATE FROM GITHUB' ;;
-        en:status) printf 'MULTIPROTOCOL + STATUS + HCR + BHTTP' ;;
+        en:status) printf 'MULTIPROTOCOL + STATUS + HCR + BHTTP/IB' ;;
         en:uninstall) printf 'UNINSTALL Xpro' ;;
         en:language) printf 'LANGUAGE / IDIOMA' ;;
         en:exit) printf 'EXIT' ;;
@@ -129,7 +129,7 @@ language_text() {
         es:xhttp) printf 'XHTTP + TÚNEL SSL' ;;
         es:integrated) printf 'PROTOCOLO INTEGRADO' ;;
         es:update) printf 'ACTUALIZAR DESDE GITHUB' ;;
-        es:status) printf 'MULTIPROTOCOLO + ESTADO + HCR + BHTTP' ;;
+        es:status) printf 'MULTIPROTOCOLO + ESTADO + HCR + BHTTP/IB' ;;
         es:uninstall) printf 'DESINSTALAR Xpro' ;;
         es:language) printf 'IDIOMA / LANGUAGE' ;;
         es:exit) printf 'SALIR' ;;
@@ -184,7 +184,7 @@ language_text() {
         pt-BR:xhttp) printf 'XHTTP + SSL TUNNEL' ;;
         pt-BR:integrated) printf 'PROTOCOLO INTEGRADO' ;;
         pt-BR:update) printf 'ATUALIZAR PELO GITHUB' ;;
-        pt-BR:status) printf 'Multiprotocolo + Status + HCR + BHTTP' ;;
+        pt-BR:status) printf 'Multiprotocolo + Status + HCR + BHTTP/IB' ;;
         pt-BR:uninstall) printf 'DESINSTALAR Xpro' ;;
         pt-BR:language) printf 'IDIOMA / LANGUAGE' ;;
         pt-BR:exit) printf 'SAIR' ;;
@@ -1258,6 +1258,10 @@ bhttp_flag_for_port() {
     printf '%s/bhttp-%s.enabled' "$BYPASS_DIR" "$1"
 }
 
+bhttp_independent_flag_for_port() {
+    printf '%s/bhttp-independent-%s.enabled' "$BYPASS_DIR" "$1"
+}
+
 is_managed_numeric_port_service() {
     local SERVICE_FILE="$1"
     local SERVICE_NAME PORT
@@ -1425,7 +1429,8 @@ manage_hcr_support() {
         box_top
         box_line "${WHITE}${BOLD}SUPORTE HCR POR PORTA${NC}"
         box_mid
-        box_line "Com a opção 7 ON na mesma porta, HCR funciona em conjunto com os outros protocolos."
+        box_line "HCR funciona em conjunto com a opção 7 ou IB."
+        box_line "Com IB: HCR + BHTTP + protocolos da opção 1."
         if ((${#ACTIVE_PORTS[@]} == 0)); then
             box_line "${YELLOW}Nenhuma porta Xpro ativa.${NC}"
         else
@@ -1552,8 +1557,103 @@ manage_bhttp_support() {
     done
 }
 
+toggle_port_bhttp_independent() {
+    local PORT="$1" SERVICE="proxy-${1}.service" FLAG PREVIOUS_IB=false CONFIRM=""
+    FLAG=$(bhttp_independent_flag_for_port "$PORT")
+    systemctl is-active --quiet "$SERVICE" 2>/dev/null || {
+        echo -e "${RED}A porta ${PORT} não está mais ativa.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    }
+
+    [[ -f "$FLAG" ]] && PREVIOUS_IB=true
+    read -r -p "Ativar/desativar BHTTP independente (IB) na porta ${PORT}? O serviço será reiniciado e as conexões atuais cairão. (s/N): " CONFIRM
+    is_yes "$CONFIRM" || return 0
+    mkdir -p "$BYPASS_DIR" || return 1
+
+    if [[ "$PREVIOUS_IB" == true ]]; then
+        rm -f -- "$FLAG" || return 1
+    else
+        touch "$FLAG" || {
+            echo -e "${RED}Não foi possível gravar a configuração IB da porta ${PORT}.${NC}"
+            return 1
+        }
+    fi
+
+    if systemctl restart "$SERVICE" 2>/dev/null; then
+        if [[ "$PREVIOUS_IB" == true ]]; then
+            echo -e "${YELLOW}BHTTP independente (IB) desativado na porta ${PORT}; HCR e multiprotocolo não foram alterados.${NC}"
+        else
+            echo -e "${GREEN}BHTTP independente (IB) ativado na porta ${PORT}; HCR e multiprotocolo não foram alterados.${NC}"
+        fi
+    else
+        if [[ "$PREVIOUS_IB" == true ]]; then
+            touch "$FLAG"
+        else
+            rm -f -- "$FLAG"
+        fi
+        systemctl restart "$SERVICE" >/dev/null 2>&1 || true
+        echo -e "${RED}Falha ao reiniciar ${SERVICE}; configuração IB anterior restaurada.${NC}"
+    fi
+    read -r -p "Enter para continuar..." _
+}
+
+manage_bhttp_independent_support() {
+    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG INDEX
+    local -a ACTIVE_PORTS=()
+    while true; do
+        ACTIVE_PORTS=()
+        for SERVICE_FILE in "${SYSTEMD_DIR}"/proxy-*.service; do
+            [[ -f "$SERVICE_FILE" ]] || continue
+            is_managed_numeric_port_service "$SERVICE_FILE" || continue
+            SERVICE_NAME=$(basename "$SERVICE_FILE")
+            systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || continue
+            PORT=${SERVICE_NAME#proxy-}
+            PORT=${PORT%.service}
+            ACTIVE_PORTS+=("$PORT")
+        done
+        if ((${#ACTIVE_PORTS[@]} > 0)); then
+            mapfile -t ACTIVE_PORTS < <(printf '%s\n' "${ACTIVE_PORTS[@]}" | sort -n)
+        fi
+
+        clear
+        show_banner
+        echo ""
+        box_top
+        box_line "${WHITE}${BOLD}BHTTP INDEPENDENTE (IB) POR PORTA${NC}"
+        box_mid
+        box_line "Não ativa o multiprotocolo."
+        box_line "HCR tem prioridade; BHTTP é reconhecido."
+        box_line "Demais protocolos seguem a opção 1."
+        if ((${#ACTIVE_PORTS[@]} == 0)); then
+            box_line "${YELLOW}Nenhuma porta Xpro ativa.${NC}"
+        else
+            for ((INDEX=0; INDEX<${#ACTIVE_PORTS[@]}; INDEX++)); do
+                PORT=${ACTIVE_PORTS[$INDEX]}
+                FLAG=$(bhttp_independent_flag_for_port "$PORT")
+                printf -v ACTION '%02d' "$((INDEX + 1))"
+                if [[ -f "$FLAG" ]]; then
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - BHTTP INDEPENDENTE (IB): ${GREEN}ON${NC}"
+                else
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - BHTTP INDEPENDENTE (IB): ${YELLOW}OFF${NC}"
+                fi
+            done
+        fi
+        box_mid
+        box_line "${WHITE}[00]${NC} - VOLTAR"
+        box_bottom
+        echo ""
+        read -r -p "Escolha a porta para alternar IB (00 para voltar): " ACTION
+        [[ "$ACTION" == "00" || "$ACTION" == "0" || -z "$ACTION" ]] && return
+        if [[ "$ACTION" =~ ^[0-9]+$ ]] && ((10#$ACTION >= 1 && 10#$ACTION <= ${#ACTIVE_PORTS[@]})); then
+            PORT=${ACTIVE_PORTS[$((10#$ACTION - 1))]}
+            toggle_port_bhttp_independent "$PORT"
+        fi
+    done
+}
+
 manage_multiprotocol() {
-    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG BHTTP_FLAG INDEX LANGUAGE
+    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG BHTTP_FLAG IB_FLAG INDEX LANGUAGE
     local -a ACTIVE_PORTS=()
     while true; do
         ACTIVE_PORTS=()
@@ -1585,17 +1685,19 @@ manage_multiprotocol() {
                 FLAG=$(multiprotocol_flag_for_port "$PORT")
                 HCR_FLAG=$(hcr_flag_for_port "$PORT")
                 BHTTP_FLAG=$(bhttp_flag_for_port "$PORT")
+                IB_FLAG=$(bhttp_independent_flag_for_port "$PORT")
                 printf -v ACTION '%02d' "$((INDEX + 1))"
                 if [[ -f "$FLAG" ]]; then
-                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${GREEN}ON${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${GREEN}ON${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") IB:$([[ -f "$IB_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
                 else
-                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${YELLOW}OFF${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${YELLOW}OFF${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") IB:$([[ -f "$IB_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
                 fi
             done
         fi
         box_mid
         box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR POR PORTA"
-        box_line "${WHITE}[B]${NC} - ATIVAR/DESATIVAR BHTTP POR PORTA"
+        box_line "${WHITE}[B]${NC} - BHTTP POR PORTA (COM OPÇÃO 7)"
+        box_line "${WHITE}[IB]${NC} - BHTTP INDEPENDENTE POR PORTA"
         box_line "${WHITE}[00]${NC} - $(language_text back "$LANGUAGE")"
         box_bottom
         echo ""
@@ -1608,6 +1710,10 @@ manage_multiprotocol() {
         fi
         if [[ "$ACTION" == "b" || "$ACTION" == "B" ]]; then
             manage_bhttp_support
+            continue
+        fi
+        if [[ "${ACTION,,}" == "ib" ]]; then
+            manage_bhttp_independent_support
             continue
         fi
 
@@ -1694,7 +1800,8 @@ close_service() {
     if [[ "$SERVICE" =~ ^proxy-([0-9]+)\.service$ ]]; then
         local PORT="${BASH_REMATCH[1]}"
         rm -f -- "$(multiprotocol_flag_for_port "$PORT")" \
-            "$(hcr_flag_for_port "$PORT")" "$(bhttp_flag_for_port "$PORT")"
+            "$(hcr_flag_for_port "$PORT")" "$(bhttp_flag_for_port "$PORT")" \
+            "$(bhttp_independent_flag_for_port "$PORT")"
         rm -f -- "${SYSTEMD_DIR}/proxy-${PORT}.service.d/hcr-backend.conf"
         rmdir "${SYSTEMD_DIR}/proxy-${PORT}.service.d" 2>/dev/null || true
     fi
@@ -2069,7 +2176,8 @@ uninstall_proxy() {
     rm -f -- "${BYPASS_DIR}"/bypass-http-ssh-*.enabled \
         "${BYPASS_DIR}"/multiprotocol-*.enabled \
         "${BYPASS_DIR}"/hcr-*.enabled \
-        "${BYPASS_DIR}"/bhttp-*.enabled
+        "${BYPASS_DIR}"/bhttp-*.enabled \
+        "${BYPASS_DIR}"/bhttp-independent-*.enabled
     if ! rm -f -- "$LKPROXY" "$LKPROXY_XHTTP" "$LKPROXY_INTEGRATED" \
         "/opt/mpro/proxy-websocket" "/opt/mpro/menu" "/opt/mpro/cert.pem" \
         "/opt/mpro/key.pem" "$LEGACY_MULTIPROTOCOL_FLAG" "${BYPASS_DIR}/hcr-server"; then
@@ -2237,7 +2345,7 @@ show_menu() {
     panel_mid_color "$AQUA"
     panel_line_color "$AQUA" "${YELLOW}${BOLD}⚙ PAINEL E CONFIGURAÇÕES${NC}"
     panel_line_color "$AQUA" "${WHITE}06${NC}  ${GREEN}Atualizar pelo GitHub${NC}"
-    panel_line_color "$AQUA" "${WHITE}07${NC}  ${GREEN}Multiprotocolo + Status + HCR + BHTTP${NC}"
+    panel_line_color "$AQUA" "${WHITE}07${NC}  ${GREEN}Multiprotocolo + Status + HCR + BHTTP/IB${NC}"
     panel_line_color "$AQUA" "${WHITE}09${NC}  ${GREEN}Idioma do painel${NC}"
     panel_bottom_color "$AQUA"
     echo ""

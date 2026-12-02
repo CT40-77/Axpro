@@ -1,5 +1,10 @@
 # Mpro - Changelog
 
+## Próxima versão - BHTTP independente (IB) na opção 7
+- Novo: tecla **IB** no submenu da opção 7 ativa BHTTP por porta sem exigir o multiprotocolo; o marcador `bhttp-independent-<porta>.enabled` é separado do marcador BHTTP da tecla **B**.
+- IB: roteia BHTTP e HCR (HCR preserva prioridade) e deixa os demais protocolos no fluxo server-first da opção 1; pode coexistir com HCR e com a opção 7 sem alterar seus estados.
+- Menu: mostra o estado IB por porta, reinicia somente a porta selecionada com rollback em caso de falha e remove o marcador ao fechar a porta ou desinstalar Xpro.
+
 ## Próxima versão - BHTTP estável e comando xpro
 - BHTTP: aplica buffers limitados com backpressure para download e upload, ordenação de frames limitada, compatibilidade com payload iniciado em sequence 1, recuperação após recusa transitória do SSH e retenção segura de sessões ativas.
 - BHTTP: preserva o framing e os timeouts compatíveis com o cliente; inclui testes de regressão para buffers, janelas, sequence 1 e retry de conexão.
