@@ -735,6 +735,17 @@ async fn detect_multiprotocol_route_with_bhttp(
             http_header_len: None,
         });
     }
+    // An explicit BHTTP marker wins over HCR HTTP markers in a shared
+    // multiprotocol listener; unmarked HCR upgrades retain their route below.
+    if bhttp_enabled && matches!(detected, Protocol::Http | Protocol::WebSocket) {
+        if let bhttp_server::BhttpRoute::HttpUpgrade { header_len } =
+            bhttp_server::detect_marked_http_upgrade(client_stream).await?
+        {
+            return Ok(MultiprotocolRoute::Bhttp {
+                http_header_len: Some(header_len),
+            });
+        }
+    }
     if hcr_enabled {
         match detected {
             Protocol::Http | Protocol::WebSocket => {
@@ -775,15 +786,6 @@ async fn detect_multiprotocol_route_with_bhttp(
         }
     }
     if bhttp_enabled {
-        if matches!(detected, Protocol::Http | Protocol::WebSocket) {
-            if let bhttp_server::BhttpRoute::HttpUpgrade { header_len } =
-                bhttp_server::detect_marked_http_upgrade(client_stream).await?
-            {
-                return Ok(MultiprotocolRoute::Bhttp {
-                    http_header_len: Some(header_len),
-                });
-            }
-        }
         if detected == Protocol::Unknown
             && matches!(
                 bhttp_server::detect_candidate(client_stream).await?,
@@ -1102,6 +1104,31 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(route, MultiprotocolRoute::HcrRaw));
+        client.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_bhttp_marker_wins_over_hcr_http_markers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let request = b"GET /hcr HTTP/1.1\r\nHost: vps\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-AzPro-HCR: 1\r\nX-BHTTP: bhttp\r\n\r\n".to_vec();
+        let expected_len = request.len();
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(&request).await.unwrap();
+        });
+        let (server, _) = listener.accept().await.unwrap();
+        let bhttp_backend = super::bhttp_server::BhttpServer::new("127.0.0.1:22");
+
+        let route = detect_multiprotocol_route_with_bhttp(&server, true, true, &bhttp_backend)
+            .await
+            .unwrap();
+        assert!(matches!(
+            route,
+            MultiprotocolRoute::Bhttp {
+                http_header_len: Some(header_len)
+            } if header_len == expected_len
+        ));
         client.await.unwrap();
     }
 
