@@ -1,7 +1,7 @@
 #!/bin/bash
 # Xpro Installer - Version v3
 
-REPO_URL="https://github.com/CT40-77/Xpro.git"
+REPO_URL="https://github.com/CT40-77/Axpro.git"
 REPO_BRANCH="main"
 CMD_NAME="xpro"
 TOTAL_STEPS=7
