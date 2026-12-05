@@ -2408,6 +2408,15 @@ btun_set_config_value() {
     fi
 }
 
+btun_detect_go_version() {
+    local DETECTED
+    DETECTED=$(go env GOVERSION 2>/dev/null || true)
+    if [[ -z "$DETECTED" ]]; then
+        DETECTED=$(go version 2>/dev/null | awk '{print $3}')
+    fi
+    printf '%s' "$DETECTED"
+}
+
 manage_btun_server() {
     local ANSWER PACKAGE GO_VERSION GO_MAJOR GO_MINOR DEFAULT_PORT CURRENT_PORT SELECTED_PORT
     local BUILD_DIR CONFIG="/etc/btun/server.env" UFW_ACTIVE=false
@@ -2471,10 +2480,19 @@ manage_btun_server() {
         read -r -p "Enter para continuar..." _
         return 1
     fi
-    GO_VERSION=$(go env GOVERSION 2>/dev/null || go version | awk '{print $3}')
-    GO_VERSION=${GO_VERSION#go}
-    IFS=. read -r GO_MAJOR GO_MINOR _ <<< "$GO_VERSION"
-    if [[ ! "$GO_MAJOR" =~ ^[0-9]+$ || ! "$GO_MINOR" =~ ^[0-9]+$ ]] || (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
+    GO_VERSION=$(btun_detect_go_version)
+    if [[ "$GO_VERSION" =~ ^go([0-9]+)\.([0-9]+) ]]; then
+        GO_MAJOR=${BASH_REMATCH[1]}
+        GO_MINOR=${BASH_REMATCH[2]}
+    elif [[ "$GO_VERSION" =~ ^([0-9]+)\.([0-9]+) ]]; then
+        GO_MAJOR=${BASH_REMATCH[1]}
+        GO_MINOR=${BASH_REMATCH[2]}
+    else
+        echo -e "${RED}Não consegui identificar a versão do Go. Resposta: ${GO_VERSION:-vazia}.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    if (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
         echo -e "${RED}O BTUN requer Go 1.21 ou superior; versão detectada: ${GO_VERSION}.${NC}"
         read -r -p "Enter para continuar..." _
         return 1
