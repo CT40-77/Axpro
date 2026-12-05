@@ -2149,7 +2149,7 @@ update_from_github() {
         return
     }
     if ! run_update_step "Baixando instalador do GitHub" curl -fsSL --connect-timeout 15 --max-time 60 \
-        "https://raw.githubusercontent.com/CT40-77/Xpro/main/install.sh" \
+        "https://raw.githubusercontent.com/CT40-77/Axpro/main/install.sh" \
         -o "$UPDATE_SCRIPT"; then
         rm -f "$UPDATE_SCRIPT"
         echo -e "${RED}Falha ao baixar o instalador. Nada foi atualizado.${NC}"
@@ -2157,7 +2157,7 @@ update_from_github() {
         return
     fi
 
-    if ! run_update_step "Validando fonte do instalador" grep -q 'REPO_URL="https://github.com/CT40-77/Xpro.git"' "$UPDATE_SCRIPT"; then
+    if ! run_update_step "Validando fonte do instalador" grep -q 'REPO_URL="https://github.com/CT40-77/Axpro.git"' "$UPDATE_SCRIPT"; then
         rm -f "$UPDATE_SCRIPT"
         echo -e "${RED}O arquivo baixado não passou na validação do repositório.${NC}"
         read -r -p "Enter para continuar..." _
@@ -2368,6 +2368,211 @@ panel_users() {
     printf '%s criados | %s online' "$CREATED" "$ONLINE"
 }
 
+btun_port_in_use() {
+    local PORT="$1"
+    ss -H -lntu 2>/dev/null | awk -v port="$PORT" '{
+        address=$5
+        sub(/^.*:/, "", address)
+        if (address == port) found=1
+    } END { exit found ? 0 : 1 }'
+}
+
+btun_configured_port() {
+    local CONFIG="/etc/btun/server.env"
+    [[ -r "$CONFIG" ]] || return 1
+    awk -F= '$1 == "BTUN_TCP_LISTEN" {
+        value=$2
+        sub(/^.*:/, "", value)
+        if (value ~ /^[0-9]+$/) print value
+        exit
+    }' "$CONFIG"
+}
+
+btun_next_free_port() {
+    local PORT
+    for PORT in 7300 17300 27300 37300 47300 57300; do
+        if ! btun_port_in_use "$PORT"; then
+            printf '%s' "$PORT"
+            return 0
+        fi
+    done
+    return 1
+}
+
+btun_set_config_value() {
+    local KEY="$1" VALUE="$2" CONFIG="/etc/btun/server.env"
+    if grep -qE "^${KEY}=" "$CONFIG"; then
+        sed -i "s|^${KEY}=.*|${KEY}=${VALUE}|" "$CONFIG"
+    else
+        printf '%s=%s\n' "$KEY" "$VALUE" >> "$CONFIG"
+    fi
+}
+
+manage_btun_server() {
+    local ANSWER PACKAGE GO_VERSION GO_MAJOR GO_MINOR DEFAULT_PORT CURRENT_PORT SELECTED_PORT
+    local BUILD_DIR CONFIG="/etc/btun/server.env" UFW_ACTIVE=false
+    local -a REQUIRED_PACKAGES=(curl git build-essential libpam0g-dev pkg-config iproute2 iptables)
+    local -a MISSING_PACKAGES=()
+
+    clear
+    show_banner
+    echo ""
+    box_top
+    box_line "${WHITE}${BOLD}SERVIDOR BTUN (TCP/UDP)${NC}"
+    box_mid
+    box_line "Instala e inicia o BTUN direto; BHTTP/XHTTP são opcionais."
+    box_line "O instalador não para serviços existentes."
+    box_bottom
+    echo ""
+
+    if [[ "$EUID" -ne 0 ]]; then
+        echo -e "${RED}Execute o menu como root para instalar o BTUN.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    if systemctl is-active --quiet btun-protocol.service 2>/dev/null; then
+        CURRENT_PORT=$(btun_configured_port || true)
+        echo -e "${GREEN}BTUN já está ativo na porta ${CURRENT_PORT:-7300}/TCP+UDP.${NC}"
+        systemctl --no-pager --full status btun-protocol.service 2>/dev/null | sed -n '1,8p'
+        read -r -p "Enter para voltar..." _
+        return 0
+    fi
+    if [[ ! -c /dev/net/tun ]]; then
+        echo -e "${RED}/dev/net/tun não está disponível nesta VPS; habilite TUN no provedor.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    read -r -p "Compilar, instalar e ativar o servidor BTUN agora? (s/N): " ANSWER
+    is_yes "$ANSWER" || return 0
+
+    if ! command -v apt-get >/dev/null 2>&1; then
+        echo -e "${RED}Este instalador automático requer apt-get (Debian/Ubuntu).${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    for PACKAGE in "${REQUIRED_PACKAGES[@]}"; do
+        if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$PACKAGE" 2>/dev/null || true)" != "installed" ]]; then
+            MISSING_PACKAGES+=("$PACKAGE")
+        fi
+    done
+    if ! command -v go >/dev/null 2>&1; then
+        MISSING_PACKAGES+=(golang-go)
+    fi
+    if ((${#MISSING_PACKAGES[@]} > 0)); then
+        echo "Instalando dependências: ${MISSING_PACKAGES[*]}"
+        if ! apt-get update || ! DEBIAN_FRONTEND=noninteractive apt-get install -y "${MISSING_PACKAGES[@]}"; then
+            echo -e "${RED}Falha ao instalar dependências do BTUN.${NC}"
+            read -r -p "Enter para continuar..." _
+            return 1
+        fi
+    fi
+    if ! command -v go >/dev/null 2>&1; then
+        echo -e "${RED}Go não foi instalado; não é possível compilar o servidor BTUN.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    GO_VERSION=$(go env GOVERSION 2>/dev/null || go version | awk '{print $3}')
+    GO_VERSION=${GO_VERSION#go}
+    IFS=. read -r GO_MAJOR GO_MINOR _ <<< "$GO_VERSION"
+    if [[ ! "$GO_MAJOR" =~ ^[0-9]+$ || ! "$GO_MINOR" =~ ^[0-9]+$ ]] || (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
+        echo -e "${RED}O BTUN requer Go 1.21 ou superior; versão detectada: ${GO_VERSION}.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    export CGO_ENABLED=1
+
+    CURRENT_PORT=$(btun_configured_port || true)
+    if [[ -n "$CURRENT_PORT" ]] && ! btun_port_in_use "$CURRENT_PORT"; then
+        DEFAULT_PORT="$CURRENT_PORT"
+    else
+        DEFAULT_PORT=$(btun_next_free_port) || {
+            echo -e "${RED}Não encontrei uma porta livre na lista padrão; libere uma porta e tente novamente.${NC}"
+            read -r -p "Enter para continuar..." _
+            return 1
+        }
+    fi
+    if [[ -n "$CURRENT_PORT" ]] && btun_port_in_use "$CURRENT_PORT"; then
+        echo -e "${YELLOW}A porta BTUN configurada (${CURRENT_PORT}) está ocupada; não vou parar o serviço que a utiliza.${NC}"
+    fi
+    while true; do
+        read -r -p "Porta BTUN TCP/UDP [${DEFAULT_PORT}]: " SELECTED_PORT
+        SELECTED_PORT=${SELECTED_PORT:-$DEFAULT_PORT}
+        if [[ "$SELECTED_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SELECTED_PORT >= 1 && 10#$SELECTED_PORT <= 65535 )); then
+            if btun_port_in_use "$SELECTED_PORT"; then
+                echo -e "${RED}A porta ${SELECTED_PORT} já está ocupada; escolha outra.${NC}"
+                continue
+            fi
+            break
+        fi
+        echo -e "${RED}Informe uma porta numérica entre 1 e 65535.${NC}"
+    done
+
+    BUILD_DIR=$(mktemp -d /tmp/azpro-btun-install.XXXXXX) || {
+        echo -e "${RED}Não foi possível criar diretório temporário de build.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    }
+    echo "Baixando Axpro e compilando os componentes BTUN..."
+    if ! git clone --depth 1 --branch main "https://github.com/CT40-77/Axpro.git" "${BUILD_DIR}/Axpro"; then
+        echo -e "${RED}Falha ao baixar o repositório Axpro. Arquivos temporários: ${BUILD_DIR}${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    if ! (cd "${BUILD_DIR}/Axpro/btun-server" && ./build-stack.sh); then
+        echo -e "${RED}A compilação BTUN falhou. Arquivos temporários: ${BUILD_DIR}${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    if ! "${BUILD_DIR}/Axpro/btun-server/deploy/btun/install.sh"; then
+        echo -e "${RED}A instalação BTUN falhou; confira os avisos de units existentes.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    rm -rf -- "$BUILD_DIR"
+
+    if [[ -f "$CONFIG" ]]; then
+        cp -a -- "$CONFIG" "${CONFIG}.bak.$(date +%Y%m%d-%H%M%S)" || {
+            echo -e "${RED}Não foi possível salvar backup de ${CONFIG}.${NC}"
+            read -r -p "Enter para continuar..." _
+            return 1
+        }
+    fi
+    btun_set_config_value BTUN_TCP_LISTEN "0.0.0.0:${SELECTED_PORT}"
+    btun_set_config_value BTUN_UDP_LISTEN "0.0.0.0:${SELECTED_PORT}"
+    chmod 0600 "$CONFIG"
+
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        UFW_ACTIVE=true
+        if ! ufw allow "${SELECTED_PORT}/tcp" || ! ufw allow "${SELECTED_PORT}/udp"; then
+            echo -e "${RED}Não foi possível abrir a porta no UFW; o BTUN não será iniciado.${NC}"
+            read -r -p "Enter para continuar..." _
+            return 1
+        fi
+    fi
+
+    if ! systemctl enable --now btun-protocol.service btun-routing.service; then
+        echo -e "${RED}Falha ao iniciar o BTUN. Últimos logs:${NC}"
+        journalctl -u btun-protocol.service -n 40 --no-pager 2>/dev/null || true
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    sleep 1
+    if ! systemctl is-active --quiet btun-protocol.service || ! btun_port_in_use "$SELECTED_PORT"; then
+        echo -e "${RED}O serviço foi solicitado, mas não confirmou o listener em ${SELECTED_PORT}; confira journalctl.${NC}"
+        journalctl -u btun-protocol.service -n 40 --no-pager 2>/dev/null || true
+        read -r -p "Enter para continuar..." _
+        return 1
+    fi
+    echo -e "${GREEN}BTUN ativo em ${SELECTED_PORT}/TCP e ${SELECTED_PORT}/UDP.${NC}"
+    echo "No painel do app, use servidor=IP desta VPS, porta=${SELECTED_PORT}, protocolo=TCP ou UDP."
+    if [[ "$UFW_ACTIVE" == true ]]; then
+        echo "Regras UFW TCP/UDP aplicadas."
+    else
+        echo -e "${YELLOW}Confirme também a liberação TCP/UDP ${SELECTED_PORT} no firewall do provedor/VPS.${NC}"
+    fi
+    read -r -p "Enter para voltar ao menu..." _
+}
+
 panel_service_state() {
     local LABEL="$1" SERVICE="$2" STATE COLOR
     if systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
@@ -2399,6 +2604,11 @@ panel_ports_plain() {
         PORTS+="${PORTS:+, }${NAME}"
     done
     systemctl is-active --quiet "$HCR_SERVICE" 2>/dev/null && PORTS+="${PORTS:+, }HCR:${HCR_PORT}"
+    if systemctl is-active --quiet btun-protocol.service 2>/dev/null; then
+        local BTUN_PORT
+        BTUN_PORT=$(btun_configured_port || true)
+        PORTS+="${PORTS:+, }BTUN:${BTUN_PORT:-7300}"
+    fi
     panel_value "$PORTS" "nenhuma"
 }
 
@@ -2458,7 +2668,7 @@ show_menu() {
     panel_line_color "$AQUA" "${WHITE}02${NC}  ${GREEN}Fechar porta aberta${NC}"
     panel_line_color "$AQUA" "${WHITE}03${NC}  ${GREEN}Reiniciar porta${NC}"
     panel_line_color "$AQUA" "${WHITE}04${NC}  ${GREEN}XHTTP + túnel SSL${NC}"
-    panel_line_color "$AQUA" "${WHITE}05${NC}  ${GREEN}Protocolo integrado${NC}"
+    panel_line_color "$AQUA" "${WHITE}05${NC}  ${GREEN}BTUN - instalar / ativar TCP+UDP${NC}"
     panel_mid_color "$AQUA"
     panel_line_color "$AQUA" "${YELLOW}${BOLD}⚙ PAINEL E CONFIGURAÇÕES${NC}"
     panel_line_color "$AQUA" "${WHITE}06${NC}  ${GREEN}Atualizar pelo GitHub${NC}"
@@ -2471,7 +2681,8 @@ show_menu() {
     panel_line_color "$CYAN" "${CYAN}${BOLD}▣ STATUS DOS SERVIÇOS${NC}"
     panel_line_color "$CYAN" "$(panel_service_state SSH ssh.service)  $(panel_service_state HCR "$HCR_SERVICE")"
     panel_line_color "$CYAN" "$(panel_proxy_state)  $(panel_multi_state)"
-    panel_line_color "$CYAN" "$(panel_service_state XHTTP proxy-443.service)  $(panel_service_state INTEGR proxy-integrated.service)"
+    panel_line_color "$CYAN" "$(panel_service_state BTUN btun-protocol.service)  $(panel_service_state XHTTP proxy-443.service)"
+    panel_line_color "$CYAN" "$(panel_service_state INTEGR proxy-integrated.service)"
     panel_line_color "$CYAN" "${WHITE}PORTAS   :${NC} $(panel_ports_plain)"
     panel_bottom_color "$CYAN"
     echo ""
@@ -2498,7 +2709,7 @@ while true; do
         02|2) close_port ;;
         03|3) restart_port ;;
         04|4) manage_special_service "XHTTP + SSL TUNNEL" "proxy-443.service" open_xhttp ;;
-        05|5) manage_special_service "PROTOCOLO INTEGRADO" "proxy-integrated.service" open_integrated ;;
+        05|5) manage_btun_server ;;
         06|6) update_from_github ;;
         07|7) manage_multiprotocol ;;
         08|8) uninstall_proxy ;;
