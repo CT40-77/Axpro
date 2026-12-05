@@ -925,9 +925,14 @@ async fn read_frame(stream: &mut TcpStream, pending: &mut Vec<u8>) -> io::Result
         }
         length
     };
+    // Reutiliza um buffer temporário na pilha durante a leitura do payload.
+    // Alocar um Vec novo em cada iteração gerava alocações repetidas em frames
+    // grandes ou fragmentados, sem necessidade: o destino final continua sendo
+    // `pending`, que preserva também bytes de frames seguintes já recebidos.
+    let mut chunk = [0u8; 65_536];
     while pending.len() < payload_len {
-        let mut chunk = vec![0u8; (payload_len - pending.len()).max(4096).min(65_536)];
-        let read = stream.read(&mut chunk).await?;
+        let capacity = (payload_len - pending.len()).max(4096).min(chunk.len());
+        let read = stream.read(&mut chunk[..capacity]).await?;
         if read == 0 {
             return Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
