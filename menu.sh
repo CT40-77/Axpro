@@ -1262,6 +1262,14 @@ bhttp_independent_flag_for_port() {
     printf '%s/bhttp-independent-%s.enabled' "$BYPASS_DIR" "$1"
 }
 
+btun_independent_flag_for_port() {
+    printf '%s/btun-independent-%s.enabled' "$BYPASS_DIR" "$1"
+}
+
+xhttp_independent_flag_for_port() {
+    printf '%s/xhttp-independent-%s.enabled' "$BYPASS_DIR" "$1"
+}
+
 is_managed_numeric_port_service() {
     local SERVICE_FILE="$1"
     local SERVICE_NAME PORT
@@ -1652,8 +1660,101 @@ manage_bhttp_independent_support() {
     done
 }
 
+toggle_port_independent_feature() {
+    local PORT="$1" FLAG="$2" LABEL="$3" SERVICE="proxy-${1}.service" PREVIOUS=false CONFIRM=""
+    systemctl is-active --quiet "$SERVICE" 2>/dev/null || {
+        echo -e "${RED}A porta ${PORT} não está mais ativa.${NC}"
+        read -r -p "Enter para continuar..." _
+        return 1
+    }
+    [[ -f "$FLAG" ]] && PREVIOUS=true
+    read -r -p "Ativar/desativar ${LABEL} na porta ${PORT}? O serviço será reiniciado e as conexões atuais cairão. (s/N): " CONFIRM
+    is_yes "$CONFIRM" || return 0
+    mkdir -p "$BYPASS_DIR" || return 1
+
+    if [[ "$PREVIOUS" == true ]]; then
+        rm -f -- "$FLAG" || return 1
+    else
+        touch "$FLAG" || {
+            echo -e "${RED}Não foi possível gravar a configuração ${LABEL} da porta ${PORT}.${NC}"
+            return 1
+        }
+    fi
+
+    if systemctl restart "$SERVICE" 2>/dev/null; then
+        if [[ "$PREVIOUS" == true ]]; then
+            echo -e "${YELLOW}${LABEL} desativado na porta ${PORT}; multiprotocolo não foi alterado.${NC}"
+        else
+            echo -e "${GREEN}${LABEL} ativado somente na porta ${PORT}; multiprotocolo não foi alterado.${NC}"
+        fi
+    else
+        if [[ "$PREVIOUS" == true ]]; then touch "$FLAG"; else rm -f -- "$FLAG"; fi
+        systemctl restart "$SERVICE" >/dev/null 2>&1 || true
+        echo -e "${RED}Falha ao reiniciar ${SERVICE}; configuração anterior restaurada.${NC}"
+    fi
+    read -r -p "Enter para continuar..." _
+}
+
+manage_independent_port_feature() {
+    local KIND="$1" LABEL="$2" ACTION SERVICE_FILE SERVICE_NAME PORT FLAG INDEX
+    local -a ACTIVE_PORTS=()
+    while true; do
+        ACTIVE_PORTS=()
+        for SERVICE_FILE in "${SYSTEMD_DIR}"/proxy-*.service; do
+            [[ -f "$SERVICE_FILE" ]] || continue
+            is_managed_numeric_port_service "$SERVICE_FILE" || continue
+            SERVICE_NAME=$(basename "$SERVICE_FILE")
+            systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || continue
+            PORT=${SERVICE_NAME#proxy-}
+            PORT=${PORT%.service}
+            ACTIVE_PORTS+=("$PORT")
+        done
+        if ((${#ACTIVE_PORTS[@]} > 0)); then
+            mapfile -t ACTIVE_PORTS < <(printf '%s\n' "${ACTIVE_PORTS[@]}" | sort -n)
+        fi
+
+        clear
+        show_banner
+        echo ""
+        box_top
+        box_line "${WHITE}${BOLD}${LABEL} INDEPENDENTE POR PORTA${NC}"
+        box_mid
+        if [[ "$KIND" == "btun" ]]; then
+            box_line "BTUN é túnel IP/TUN; encaminha o handshake a 127.0.0.1:7300."
+            box_line "O servidor BTUN local deve estar ativo e com autenticação/rotas configuradas."
+        else
+            box_line "Ativa o modo SSH XHTTP sem exigir multiprotocolo [7]."
+        fi
+        if ((${#ACTIVE_PORTS[@]} == 0)); then
+            box_line "${YELLOW}Nenhuma porta Xpro ativa.${NC}"
+        else
+            for ((INDEX=0; INDEX<${#ACTIVE_PORTS[@]}; INDEX++)); do
+                PORT=${ACTIVE_PORTS[$INDEX]}
+                if [[ "$KIND" == "btun" ]]; then FLAG=$(btun_independent_flag_for_port "$PORT"); else FLAG=$(xhttp_independent_flag_for_port "$PORT"); fi
+                printf -v ACTION '%02d' "$((INDEX + 1))"
+                if [[ -f "$FLAG" ]]; then
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - ${LABEL}: ${GREEN}ON${NC}"
+                else
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - ${LABEL}: ${YELLOW}OFF${NC}"
+                fi
+            done
+        fi
+        box_mid
+        box_line "${WHITE}[00]${NC} - VOLTAR"
+        box_bottom
+        echo ""
+        read -r -p "Escolha a porta para alternar ${LABEL} (00 para voltar): " ACTION
+        [[ "$ACTION" == "00" || "$ACTION" == "0" || -z "$ACTION" ]] && return
+        if [[ "$ACTION" =~ ^[0-9]+$ ]] && ((10#$ACTION >= 1 && 10#$ACTION <= ${#ACTIVE_PORTS[@]})); then
+            PORT=${ACTIVE_PORTS[$((10#$ACTION - 1))]}
+            if [[ "$KIND" == "btun" ]]; then FLAG=$(btun_independent_flag_for_port "$PORT"); else FLAG=$(xhttp_independent_flag_for_port "$PORT"); fi
+            toggle_port_independent_feature "$PORT" "$FLAG" "$LABEL"
+        fi
+    done
+}
+
 manage_multiprotocol() {
-    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG BHTTP_FLAG IB_FLAG INDEX LANGUAGE
+    local ACTION SERVICE_FILE SERVICE_NAME PORT FLAG HCR_FLAG BHTTP_FLAG IB_FLAG BTUN_FLAG XHTTP_FLAG INDEX LANGUAGE
     local -a ACTIVE_PORTS=()
     while true; do
         ACTIVE_PORTS=()
@@ -1686,11 +1787,13 @@ manage_multiprotocol() {
                 HCR_FLAG=$(hcr_flag_for_port "$PORT")
                 BHTTP_FLAG=$(bhttp_flag_for_port "$PORT")
                 IB_FLAG=$(bhttp_independent_flag_for_port "$PORT")
+                BTUN_FLAG=$(btun_independent_flag_for_port "$PORT")
+                XHTTP_FLAG=$(xhttp_independent_flag_for_port "$PORT")
                 printf -v ACTION '%02d' "$((INDEX + 1))"
                 if [[ -f "$FLAG" ]]; then
-                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${GREEN}ON${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") IB:$([[ -f "$IB_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${GREEN}ON${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") IB:$([[ -f "$IB_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") BT:$([[ -f "$BTUN_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") X:$([[ -f "$XHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
                 else
-                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${YELLOW}OFF${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") IB:$([[ -f "$IB_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
+                    box_line "${WHITE}[${ACTION}]${NC} ${PORT} - M:${YELLOW}OFF${NC} HCR:$([[ -f "$HCR_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") B:$([[ -f "$BHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") IB:$([[ -f "$IB_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") BT:$([[ -f "$BTUN_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}") X:$([[ -f "$XHTTP_FLAG" ]] && echo "${GREEN}ON${NC}" || echo "${YELLOW}OFF${NC}")"
                 fi
             done
         fi
@@ -1698,6 +1801,8 @@ manage_multiprotocol() {
         box_line "${WHITE}[H]${NC} - ATIVAR/DESATIVAR HCR POR PORTA"
         box_line "${WHITE}[B]${NC} - BHTTP POR PORTA (COM OPÇÃO 7)"
         box_line "${WHITE}[IB]${NC} - BHTTP INDEPENDENTE POR PORTA"
+        box_line "${WHITE}[BT]${NC} - BTUN INDEPENDENTE POR PORTA (TÚNEL TUN)"
+        box_line "${WHITE}[X]${NC} - XHTTP SSH INDEPENDENTE POR PORTA"
         box_line "${WHITE}[00]${NC} - $(language_text back "$LANGUAGE")"
         box_bottom
         echo ""
@@ -1714,6 +1819,14 @@ manage_multiprotocol() {
         fi
         if [[ "${ACTION,,}" == "ib" ]]; then
             manage_bhttp_independent_support
+            continue
+        fi
+        if [[ "${ACTION,,}" == "bt" ]]; then
+            manage_independent_port_feature btun "BTUN"
+            continue
+        fi
+        if [[ "${ACTION,,}" == "x" ]]; then
+            manage_independent_port_feature xhttp "XHTTP SSH"
             continue
         fi
 
@@ -1801,7 +1914,9 @@ close_service() {
         local PORT="${BASH_REMATCH[1]}"
         rm -f -- "$(multiprotocol_flag_for_port "$PORT")" \
             "$(hcr_flag_for_port "$PORT")" "$(bhttp_flag_for_port "$PORT")" \
-            "$(bhttp_independent_flag_for_port "$PORT")"
+            "$(bhttp_independent_flag_for_port "$PORT")" \
+            "$(btun_independent_flag_for_port "$PORT")" \
+            "$(xhttp_independent_flag_for_port "$PORT")"
         rm -f -- "${SYSTEMD_DIR}/proxy-${PORT}.service.d/hcr-backend.conf"
         rmdir "${SYSTEMD_DIR}/proxy-${PORT}.service.d" 2>/dev/null || true
     fi
@@ -2177,7 +2292,9 @@ uninstall_proxy() {
         "${BYPASS_DIR}"/multiprotocol-*.enabled \
         "${BYPASS_DIR}"/hcr-*.enabled \
         "${BYPASS_DIR}"/bhttp-*.enabled \
-        "${BYPASS_DIR}"/bhttp-independent-*.enabled
+        "${BYPASS_DIR}"/bhttp-independent-*.enabled \
+        "${BYPASS_DIR}"/btun-independent-*.enabled \
+        "${BYPASS_DIR}"/xhttp-independent-*.enabled
     if ! rm -f -- "$LKPROXY" "$LKPROXY_XHTTP" "$LKPROXY_INTEGRATED" \
         "/opt/mpro/proxy-websocket" "/opt/mpro/menu" "/opt/mpro/cert.pem" \
         "/opt/mpro/key.pem" "$LEGACY_MULTIPROTOCOL_FLAG" "${BYPASS_DIR}/hcr-server"; then

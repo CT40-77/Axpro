@@ -9,6 +9,8 @@ mod ssh;
 mod tcp_fallback;
 mod tls;
 mod websocket;
+#[allow(dead_code)]
+mod xhttp;
 
 use protocol::Protocol;
 use std::env;
@@ -33,6 +35,8 @@ async fn main() -> Result<(), Error> {
     let multiprotocol_enabled = multiprotocol_enabled_for_port(port);
     let hcr_enabled = hcr_enabled_for_port(port);
     let bhttp_independent_enabled = bhttp_independent_enabled_for_port(port);
+    let btun_independent_enabled = btun_independent_enabled_for_port(port);
+    let xhttp_independent_enabled = xhttp_independent_enabled_for_port(port);
     let bhttp_enabled =
         (bhttp_enabled_for_port(port) && multiprotocol_enabled) || bhttp_independent_enabled;
     let ssh_only = has_arg("-ssh");
@@ -46,6 +50,15 @@ async fn main() -> Result<(), Error> {
     }
     if bhttp_enabled {
         println!("[BHTTP] Suporte por porta: ON ({})", port);
+    }
+    if btun_independent_enabled {
+        println!(
+            "[BTUN] Encaminhamento independente por porta: ON ({})",
+            port
+        );
+    }
+    if xhttp_independent_enabled {
+        println!("[XHTTP] Modo SSH independente por porta: ON ({})", port);
     }
     if multiprotocol_enabled {
         println!(
@@ -88,6 +101,8 @@ async fn main() -> Result<(), Error> {
         tls_enabled,
         bhttp_enabled,
         bhttp_independent_enabled,
+        btun_independent_enabled,
+        xhttp_independent_enabled,
         bhttp_backend,
     )
     .await;
@@ -104,6 +119,8 @@ async fn start_http(
     tls_enabled: bool,
     bhttp_enabled: bool,
     bhttp_independent_enabled: bool,
+    btun_independent_enabled: bool,
+    xhttp_independent_enabled: bool,
     bhttp_backend: bhttp_server::BhttpServer,
 ) {
     let status_arc = Arc::new(status);
@@ -126,6 +143,8 @@ async fn start_http(
                         tls_enabled,
                         bhttp_enabled,
                         bhttp_independent_enabled,
+                        btun_independent_enabled,
+                        xhttp_independent_enabled,
                         &bhttp_backend,
                     )
                     .await;
@@ -149,6 +168,8 @@ async fn handle_client_protocol(
     tls_enabled: bool,
     bhttp_enabled: bool,
     bhttp_independent_enabled: bool,
+    btun_independent_enabled: bool,
+    xhttp_independent_enabled: bool,
     bhttp_backend: &bhttp_server::BhttpServer,
 ) -> Result<(), Error> {
     // A opção 1 é server-first, então mantém a sondagem HCR curta antes de seu
@@ -171,6 +192,21 @@ async fn handle_client_protocol(
             }
             protocol::HcrMatch::None => {}
         }
+    }
+
+    // BTUN é um túnel IP (TUN), não um framing de bytes SSH. Encaminhe apenas
+    // o handshake reconhecido ao serviço BTUN local; o SSH trafega dentro da VPN.
+    if btun_independent_enabled && detect_btun_client_hello(&client_stream).await? {
+        return relay_to_btun_backend(client_stream).await;
+    }
+
+    if xhttp_independent_enabled
+        && multiprotocol_enabled
+        && detect_xhttp_client(&client_stream).await?
+    {
+        return xhttp::handle_xhttp_client(client_stream, status, 22)
+            .await
+            .map_err(|e| Error::new(ErrorKind::Other, format!("XHTTP: {e}")));
     }
 
     if multiprotocol_enabled {
@@ -216,6 +252,16 @@ async fn handle_client_protocol(
                 MultiprotocolRoute::Protocol(_) => {}
             }
         }
+    }
+
+    // Sem multiprotocolo, este seletor torna XHTTP um modo SSH independente.
+    // Com multiprotocolo, só identifica explicitamente conexões XHTTP.
+    if xhttp_independent_enabled
+        && (!multiprotocol_enabled || detect_xhttp_client(&client_stream).await?)
+    {
+        return xhttp::handle_xhttp_client(client_stream, status, 22)
+            .await
+            .map_err(|e| Error::new(ErrorKind::Other, format!("XHTTP: {e}")));
     }
 
     if tls_enabled && peek_tls_client_hello(&client_stream).await? {
@@ -386,6 +432,103 @@ fn bhttp_independent_enabled_in(port: u16, directory: &Path) -> bool {
     directory
         .join(format!("bhttp-independent-{port}.enabled"))
         .is_file()
+}
+
+fn btun_independent_enabled_for_port(port: u16) -> bool {
+    btun_independent_enabled_in(port, Path::new(BYPASS_DIR))
+}
+
+fn btun_independent_enabled_in(port: u16, directory: &Path) -> bool {
+    directory
+        .join(format!("btun-independent-{port}.enabled"))
+        .is_file()
+}
+
+fn xhttp_independent_enabled_for_port(port: u16) -> bool {
+    xhttp_independent_enabled_in(port, Path::new(BYPASS_DIR))
+}
+
+fn xhttp_independent_enabled_in(port: u16, directory: &Path) -> bool {
+    directory
+        .join(format!("xhttp-independent-{port}.enabled"))
+        .is_file()
+}
+
+const BTUN_CLIENT_HELLO: &[u8] = b"DTUNNEL/1.1 CLIENT_HELLO\r\n";
+
+/// Detecta o handshake BTUN sem consumi-lo; o backend local lê o fluxo completo.
+/// O BTUN continua sendo um túnel IP/TUN. O endereço do sidecar é configurável
+/// por BTUN_BACKEND_ADDR e, por padrão, usa 127.0.0.1:7300.
+async fn detect_btun_client_hello(stream: &TcpStream) -> Result<bool, Error> {
+    let mut buffer = [0u8; 16 * 1024];
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(120);
+    loop {
+        match timeout(Duration::from_millis(30), stream.peek(&mut buffer)).await {
+            Ok(Ok(0)) => return Ok(false),
+            Ok(Ok(length)) => {
+                if buffer[..length]
+                    .windows(BTUN_CLIENT_HELLO.len())
+                    .any(|window| window == BTUN_CLIENT_HELLO)
+                {
+                    return Ok(true);
+                }
+                let possible_cover = buffer[0].is_ascii_uppercase();
+                let possible_fragment = BTUN_CLIENT_HELLO.starts_with(&buffer[..length]);
+                if !possible_cover && !possible_fragment {
+                    return Ok(false);
+                }
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Só identifica XHTTP no multiprotocolo quando há TLS ou um endpoint XHTTP
+/// explícito; a porta em modo independente encaminha os demais streams ao handler.
+async fn detect_xhttp_client(stream: &TcpStream) -> Result<bool, Error> {
+    let mut buffer = [0u8; 8192];
+    let length = match timeout(Duration::from_millis(120), stream.peek(&mut buffer)).await {
+        Ok(Ok(length)) => length,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Ok(false),
+    };
+    if length == 0 {
+        return Ok(false);
+    }
+    if buffer[0] == 0x16 {
+        return Ok(true);
+    }
+    if !buffer[0].is_ascii_uppercase() {
+        return Ok(false);
+    }
+    let request = String::from_utf8_lossy(&buffer[..length]).to_ascii_lowercase();
+    Ok(request.contains("x-session-id:")
+        || request.contains("/xhttp/")
+        || request.contains("/ssh/"))
+}
+
+async fn relay_to_btun_backend(mut client_stream: TcpStream) -> Result<(), Error> {
+    let address = env::var("BTUN_BACKEND_ADDR").unwrap_or_else(|_| "127.0.0.1:7300".to_string());
+    relay_to_btun_backend_at(&mut client_stream, &address).await
+}
+
+async fn relay_to_btun_backend_at(
+    client_stream: &mut TcpStream,
+    address: &str,
+) -> Result<(), Error> {
+    let mut backend = timeout(Duration::from_secs(3), TcpStream::connect(&address))
+        .await
+        .map_err(|_| Error::new(ErrorKind::TimedOut, "timeout conectando backend BTUN"))??;
+    relay::tune_tcp_stream(&backend);
+    enable_quickack(&backend);
+    println!("[BTUN] Handshake detectado; encaminhando ao backend TUN {address}");
+    let _ = relay::copy_bidirectional(client_stream, &mut backend).await;
+    Ok(())
 }
 
 /// BYPASS SSH_PROXY usa o mesmo handshake HTTP do AWProxy e força o backend SSH.
@@ -803,11 +946,12 @@ async fn detect_multiprotocol_route_with_bhttp(
 #[cfg(test)]
 mod tests {
     use super::{
-        bhttp_enabled_in, bhttp_independent_enabled_in, bypass_enabled_in,
-        detect_independent_bhttp_route, detect_multiprotocol_route,
-        detect_multiprotocol_route_with_bhttp, find_http_header_end, handle_client_protocol,
-        hcr_enabled_in, http_handshake_followup, http_legacy_followup, http_status_response,
-        multiprotocol_enabled_in, strip_http_decoy_prefix, MultiprotocolRoute, Protocol,
+        bhttp_enabled_in, bhttp_independent_enabled_in, btun_independent_enabled_in,
+        bypass_enabled_in, detect_btun_client_hello, detect_independent_bhttp_route,
+        detect_multiprotocol_route, detect_multiprotocol_route_with_bhttp, detect_xhttp_client,
+        find_http_header_end, handle_client_protocol, hcr_enabled_in, http_handshake_followup,
+        http_legacy_followup, http_status_response, multiprotocol_enabled_in,
+        strip_http_decoy_prefix, xhttp_independent_enabled_in, MultiprotocolRoute, Protocol,
     };
     use std::path::Path;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -875,6 +1019,88 @@ mod tests {
     }
 
     #[test]
+    fn btun_and_xhttp_independent_markers_do_not_enable_multiprotocol() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("axpro-independent-{unique}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("btun-independent-8080.enabled"), b"").unwrap();
+        assert!(btun_independent_enabled_in(8080, &directory));
+        assert!(!xhttp_independent_enabled_in(8080, &directory));
+        assert!(!multiprotocol_enabled_in(8080, &directory));
+
+        std::fs::write(directory.join("xhttp-independent-8080.enabled"), b"").unwrap();
+        assert!(xhttp_independent_enabled_in(8080, &directory));
+        assert!(btun_independent_enabled_in(8080, &directory));
+        assert!(!multiprotocol_enabled_in(8080, &directory));
+        assert!(!btun_independent_enabled_in(443, &directory));
+        assert!(!xhttp_independent_enabled_in(443, &directory));
+        std::fs::remove_dir_all(Path::new(&directory)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn independent_detectors_recognize_btun_and_xhttp_signatures() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(super::BTUN_CLIENT_HELLO).await.unwrap();
+        });
+        let (server, _) = listener.accept().await.unwrap();
+        assert!(detect_btun_client_hello(&server).await.unwrap());
+        client.await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream
+                .write_all(b"GET /xhttp/session-1 HTTP/1.1\\r\\nHost: test\\r\\n\\r\\n")
+                .await
+                .unwrap();
+        });
+        let (server, _) = listener.accept().await.unwrap();
+        assert!(detect_xhttp_client(&server).await.unwrap());
+        client.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn btun_relay_forwards_handshake_to_configured_backend() {
+        let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_address = backend_listener.local_addr().unwrap();
+        let backend = tokio::spawn(async move {
+            let (mut stream, _) = backend_listener.accept().await.unwrap();
+            let mut hello = vec![0; super::BTUN_CLIENT_HELLO.len()];
+            stream.read_exact(&mut hello).await.unwrap();
+            assert_eq!(hello, super::BTUN_CLIENT_HELLO);
+            stream.write_all(b"BTUN-SERVER-READY").await.unwrap();
+        });
+
+        let ingress_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ingress_address = ingress_listener.local_addr().unwrap();
+        let ingress = tokio::spawn(async move {
+            let (mut client, _) = ingress_listener.accept().await.unwrap();
+            super::relay_to_btun_backend_at(&mut client, &backend_address.to_string())
+                .await
+                .unwrap();
+        });
+
+        let mut client = TcpStream::connect(ingress_address).await.unwrap();
+        client.write_all(super::BTUN_CLIENT_HELLO).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut response = vec![0; b"BTUN-SERVER-READY".len()];
+        timeout(Duration::from_secs(2), client.read_exact(&mut response))
+            .await
+            .expect("o relay deve devolver bytes do backend BTUN")
+            .unwrap();
+        assert_eq!(response, b"BTUN-SERVER-READY");
+        ingress.await.unwrap();
+        backend.await.unwrap();
+    }
+
+    #[test]
     fn configured_status_is_used_for_each_http_handshake_response() {
         assert_eq!(
             http_status_response(101, "@Azpro"),
@@ -921,6 +1147,8 @@ mod tests {
                 false,
                 false,
                 false,
+                false,
+                false,
                 &bhttp_backend,
             )
             .await;
@@ -956,6 +1184,8 @@ mod tests {
                 false,
                 true,
                 true,
+                false,
+                false,
                 &bhttp_backend,
             )
             .await;
