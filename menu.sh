@@ -2410,9 +2410,9 @@ btun_set_config_value() {
 
 btun_detect_go_version() {
     local DETECTED
-    DETECTED=$(go env GOVERSION 2>/dev/null || true)
+    DETECTED=$(go version 2>/dev/null | awk '{print $3}')
     if [[ -z "$DETECTED" ]]; then
-        DETECTED=$(go version 2>/dev/null | awk '{print $3}')
+        DETECTED=$(go env GOVERSION 2>/dev/null || true)
     fi
     printf '%s' "$DETECTED"
 }
@@ -2488,11 +2488,11 @@ manage_btun_server() {
         GO_MAJOR=${BASH_REMATCH[1]}
         GO_MINOR=${BASH_REMATCH[2]}
     else
-        echo -e "${RED}Não consegui identificar a versão do Go. Resposta: ${GO_VERSION:-vazia}.${NC}"
-        read -r -p "Enter para continuar..." _
-        return 1
+        GO_MAJOR=""
+        GO_MINOR=""
+        echo -e "${YELLOW}Não consegui ler a versão do Go (${GO_VERSION:-resposta vazia}); vou deixar o build validar o compilador.${NC}"
     fi
-    if (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
+    if [[ -n "$GO_MAJOR" && -n "$GO_MINOR" ]] && (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
         echo -e "${RED}O BTUN requer Go 1.21 ou superior; versão detectada: ${GO_VERSION}.${NC}"
         read -r -p "Enter para continuar..." _
         return 1
