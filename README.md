@@ -43,6 +43,10 @@ chmod +x install.sh
 xpro    # Comando principal para abrir o menu deste proxy
 ```
 
+### Servidor BTUN opcional
+
+O servidor BTUN está em `btun-server/` como serviço Go independente, pois usa TUN, autenticação e roteamento IP próprios; ele não é encaminhado pelo dispatcher Rust Axpro. A instalação/atualização padrão do Axpro não o ativa nem altera serviços existentes. Para compilar e preparar BTUN, consulte [`btun-server/README.md`](btun-server/README.md). Antes de habilitar os serviços, confira conflitos com `7300/tcp+udp`, `7080/tcp` e `7443/tcp`; o roteamento altera forwarding/NAT e deve ser habilitado somente após revisar a interface WAN e as regras de firewall.
+
 ### Opção 01 — Configurar portas
 
 **[01] CONFIGURAR PORTAS** abre um submenu com **[01] ABRIR PORTA**, **[02] HCR ABRIR PORTA** e **[03] HCR INSTALAR / ATUALIZAR SERVIDOR**. A opção normal mantém o fluxo HTTP legado compatível com a opção 1 do AWProxy e pergunta se HTTPS/TLS deve ser ativado. A opção HCR é separada e usa o binário oficial `hcr-server` para Linux amd64. Se o binário não estiver presente em `/opt/mpro/hcr-server`, `/opt/hcr-server/hcr-server`, `/usr/local/bin/hcr-server` ou `/usr/bin/hcr-server`, o menu oferece baixar e instalar a versão oficial automaticamente (valida ELF64 amd64, guarda backup do binário anterior e pode usar outra origem via `HCR_SOURCE_URL`); recusando a instalação, o menu apenas mostra onde colocar o binário. Em seguida ele cria e inicia `hcr-8880.service` com transporte `plain` (sem TLS) e destino SSH `127.0.0.1:22`, detecta o formato de argumentos aceito pelo binário (`-listen/-target/-transport` ou `--port/--transport`) e tenta o formato alternativo se a porta não subir, verifica conflitos de porta, confirma que a 8880 está escutando e faz rollback da unit se o serviço falhar. Uma unit `hcr-8880.service` já existente nunca é sobrescrita: o menu só pergunta se deve iniciá-la. O handler HCR TLS legado do modo multiprotocolo não substitui este serviço HCR plain.
