@@ -2417,10 +2417,124 @@ btun_detect_go_version() {
     printf '%s' "$DETECTED"
 }
 
+btun_ensure_go_toolchain() {
+    local GO_VERSION GO_MAJOR GO_MINOR GO_ARCH GO_META GO_ARCHIVE GO_SHA256 GO_RELEASE
+    local GO_TMP GO_HOME
+
+    GO_VERSION=$(btun_detect_go_version)
+    if [[ "$GO_VERSION" =~ ^go([0-9]+)\.([0-9]+) ]]; then
+        GO_MAJOR=${BASH_REMATCH[1]}
+        GO_MINOR=${BASH_REMATCH[2]}
+        if (( GO_MAJOR > 1 || (GO_MAJOR == 1 && GO_MINOR >= 21) )); then
+            return 0
+        fi
+        echo -e "${YELLOW}Go ${GO_VERSION} é antigo; instalarei uma versão oficial compatível em /opt/azpro-go, sem substituir o Go do sistema.${NC}"
+    else
+        echo -e "${YELLOW}Não consegui detectar um Go compatível; instalarei uma versão oficial em /opt/azpro-go.${NC}"
+    fi
+
+    case "$(uname -m)" in
+        x86_64|amd64) GO_ARCH="amd64" ;;
+        aarch64|arm64) GO_ARCH="arm64" ;;
+        *)
+            echo -e "${RED}Arquitetura não suportada para o Go oficial: $(uname -m).${NC}"
+            return 1
+            ;;
+    esac
+
+    GO_TMP=$(mktemp -d /tmp/azpro-go-toolchain.XXXXXX) || {
+        echo -e "${RED}Não foi possível criar diretório temporário para o Go.${NC}"
+        return 1
+    }
+    if ! curl -fsSL --connect-timeout 15 --max-time 90 "https://go.dev/dl/?mode=json" -o "${GO_TMP}/releases.json"; then
+        echo -e "${RED}Falha ao consultar os metadados oficiais de download do Go.${NC}"
+        rm -rf -- "$GO_TMP"
+        return 1
+    fi
+    GO_META=$(python3 - "${GO_TMP}/releases.json" "$GO_ARCH" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    releases = json.load(source)
+arch = sys.argv[2]
+for release in releases:
+    if release.get("stable") is not True:
+        continue
+    version = release.get("version", "")
+    for item in release.get("files", []):
+        filename = item.get("filename", "")
+        checksum = item.get("sha256", "")
+        if (item.get("os") == "linux" and item.get("arch") == arch
+                and item.get("kind") == "archive"
+                and re.fullmatch(r"go1\.\d+\.\d+", version)
+                and re.fullmatch(r"go1\.\d+\.\d+\.linux-(amd64|arm64)\.tar\.gz", filename)
+                and re.fullmatch(r"[0-9a-fA-F]{64}", checksum)):
+            print(filename, checksum, version)
+            raise SystemExit(0)
+raise SystemExit("no stable official Linux archive found")
+PY
+    ) || GO_META=""
+    if [[ -z "$GO_META" ]]; then
+        echo -e "${RED}Não encontrei um arquivo Linux estável do Go com checksum válido.${NC}"
+        rm -rf -- "$GO_TMP"
+        return 1
+    fi
+    read -r GO_ARCHIVE GO_SHA256 GO_RELEASE <<< "$GO_META"
+
+    echo "Baixando ${GO_RELEASE} (${GO_ARCH}) do site oficial do Go..."
+    if ! curl -fsSL --connect-timeout 15 --max-time 300 "https://go.dev/dl/${GO_ARCHIVE}" -o "${GO_TMP}/${GO_ARCHIVE}"; then
+        echo -e "${RED}Falha ao baixar o arquivo oficial ${GO_ARCHIVE}.${NC}"
+        rm -rf -- "$GO_TMP"
+        return 1
+    fi
+    if ! printf '%s  %s\n' "$GO_SHA256" "${GO_TMP}/${GO_ARCHIVE}" | sha256sum --check --status; then
+        echo -e "${RED}O SHA-256 do arquivo Go não confere; download descartado.${NC}"
+        rm -rf -- "$GO_TMP"
+        return 1
+    fi
+
+    GO_HOME="/opt/azpro-go/${GO_RELEASE}"
+    if [[ ! -x "${GO_HOME}/bin/go" ]]; then
+        mkdir -p /opt/azpro-go || {
+            echo -e "${RED}Não foi possível criar /opt/azpro-go.${NC}"
+            rm -rf -- "$GO_TMP"
+            return 1
+        }
+        if ! tar -xzf "${GO_TMP}/${GO_ARCHIVE}" -C "$GO_TMP" || [[ ! -x "${GO_TMP}/go/bin/go" ]]; then
+            echo -e "${RED}Falha ao extrair o arquivo oficial do Go.${NC}"
+            rm -rf -- "$GO_TMP"
+            return 1
+        fi
+        rm -rf -- "$GO_HOME"
+        if ! mv -- "${GO_TMP}/go" "$GO_HOME"; then
+            echo -e "${RED}Não foi possível instalar ${GO_RELEASE} em ${GO_HOME}.${NC}"
+            rm -rf -- "$GO_TMP"
+            return 1
+        fi
+    fi
+    rm -rf -- "$GO_TMP"
+    export GOROOT="$GO_HOME"
+    export PATH="${GO_HOME}/bin:${PATH}"
+    GO_VERSION=$("${GO_HOME}/bin/go" version 2>/dev/null | awk '{print $3}')
+    if [[ ! "$GO_VERSION" =~ ^go([0-9]+)\.([0-9]+) ]]; then
+        echo -e "${RED}Não foi possível validar o Go instalado em ${GO_HOME}.${NC}"
+        return 1
+    fi
+    GO_MAJOR=${BASH_REMATCH[1]}
+    GO_MINOR=${BASH_REMATCH[2]}
+    if (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
+        echo -e "${RED}A versão oficial detectada (${GO_VERSION}) continua abaixo de Go 1.21.${NC}"
+        return 1
+    fi
+    echo -e "${GREEN}Go ${GO_VERSION} pronto para o build BTUN; a versão do sistema foi preservada.${NC}"
+}
+
 manage_btun_server() {
-    local ANSWER PACKAGE GO_VERSION GO_MAJOR GO_MINOR DEFAULT_PORT CURRENT_PORT SELECTED_PORT
+    local ANSWER PACKAGE DEFAULT_PORT CURRENT_PORT SELECTED_PORT
     local BUILD_DIR CONFIG="/etc/btun/server.env" UFW_ACTIVE=false
-    local -a REQUIRED_PACKAGES=(curl git build-essential libpam0g-dev pkg-config iproute2 iptables)
+    local -a REQUIRED_PACKAGES=(curl git build-essential libpam0g-dev pkg-config iproute2 iptables python3 ca-certificates)
     local -a MISSING_PACKAGES=()
 
     clear
@@ -2464,9 +2578,6 @@ manage_btun_server() {
             MISSING_PACKAGES+=("$PACKAGE")
         fi
     done
-    if ! command -v go >/dev/null 2>&1; then
-        MISSING_PACKAGES+=(golang-go)
-    fi
     if ((${#MISSING_PACKAGES[@]} > 0)); then
         echo "Instalando dependências: ${MISSING_PACKAGES[*]}"
         if ! apt-get update || ! DEBIAN_FRONTEND=noninteractive apt-get install -y "${MISSING_PACKAGES[@]}"; then
@@ -2475,25 +2586,8 @@ manage_btun_server() {
             return 1
         fi
     fi
-    if ! command -v go >/dev/null 2>&1; then
-        echo -e "${RED}Go não foi instalado; não é possível compilar o servidor BTUN.${NC}"
-        read -r -p "Enter para continuar..." _
-        return 1
-    fi
-    GO_VERSION=$(btun_detect_go_version)
-    if [[ "$GO_VERSION" =~ ^go([0-9]+)\.([0-9]+) ]]; then
-        GO_MAJOR=${BASH_REMATCH[1]}
-        GO_MINOR=${BASH_REMATCH[2]}
-    elif [[ "$GO_VERSION" =~ ^([0-9]+)\.([0-9]+) ]]; then
-        GO_MAJOR=${BASH_REMATCH[1]}
-        GO_MINOR=${BASH_REMATCH[2]}
-    else
-        GO_MAJOR=""
-        GO_MINOR=""
-        echo -e "${YELLOW}Não consegui ler a versão do Go (${GO_VERSION:-resposta vazia}); vou deixar o build validar o compilador.${NC}"
-    fi
-    if [[ -n "$GO_MAJOR" && -n "$GO_MINOR" ]] && (( GO_MAJOR < 1 || (GO_MAJOR == 1 && GO_MINOR < 21) )); then
-        echo -e "${RED}O BTUN requer Go 1.21 ou superior; versão detectada: ${GO_VERSION}.${NC}"
+    if ! btun_ensure_go_toolchain; then
+        echo -e "${RED}Não foi possível preparar Go 1.21+; o BTUN não será compilado.${NC}"
         read -r -p "Enter para continuar..." _
         return 1
     fi

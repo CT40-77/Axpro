@@ -8,6 +8,8 @@ A integração não ativa o BTUN durante a instalação ou atualização normal 
 
 Requisitos: Linux, Go 1.21+, `build-essential`, `libpam0g-dev` (headers PAM), systemd, `/dev/net/tun`, `iproute2` e `iptables`. Execute a partir da raiz do clone Axpro:
 
+A opção 5 do menu Axpro detecta versões antigas do Go e, se necessário, baixa a versão estável oficial para `/opt/azpro-go`, confere o SHA-256 publicado nos metadados oficiais e usa essa cópia apenas para compilar o BTUN. O Go global do sistema não é substituído.
+
 ```sh
 cd btun-server
 ./build-stack.sh
